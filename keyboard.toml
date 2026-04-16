@@ -65,6 +65,13 @@ No            No            DF(1)         No            No            No        
 
 [ble]
 enabled = true
+battery_adc_pin = "P0_31"
+adc_divider_measured = 510
+adc_divider_total = 1510
+
+[ble.battery_adc_power]
+pin = "P0_14"
+low_active = true
 
 [split]
 connection = "ble"

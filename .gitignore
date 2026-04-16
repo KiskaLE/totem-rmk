@@ -5,4 +5,14 @@ target
 *.hex
 *.uf2
 
+.pi-lens/
+.probe-rs/
+
+*.log
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
 .DS_Store
