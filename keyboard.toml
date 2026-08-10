@@ -101,4 +101,5 @@ col_pins = ["P1_13", "P1_14", "P1_15", "P0_05", "P0_04"]
 # row2col = true
 
 [rmk]
+debounce_time = 50
 split_peripherals_num = 1
