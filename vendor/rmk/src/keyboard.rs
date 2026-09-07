@@ -196,6 +196,9 @@ pub struct Keyboard<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usi
     /// It's used in tap-hold prior-idle-time check.
     last_press_time: Instant,
 
+    /// Last released tap-hold tap, for tap-then-hold auto-repeat.
+    last_tap: Option<(KeyboardEventPos, KeyAction, Instant)>,
+
     /// stores the last KeyCode executed, to be repeated if the repeat key os pressed
     /// Used in repeat-key
     last_key_code: KeyCode,
@@ -261,6 +264,7 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
             timer: [[None; ROW]; COL],
             rotary_encoder_timer: [[None; 2]; NUM_ENCODER],
             last_press_time: Instant::now(),
+            last_tap: None,
             osl_state: OneShotState::default(),
             osm_state: OneShotState::default(),
             caps_word: CapsWordState::default(),
@@ -398,6 +402,28 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
     }
 
     async fn process_key_action(&mut self, key_action: &KeyAction, event: KeyboardEvent, is_combo: bool) {
+        if event.pressed {
+            let previous_tap = self.last_tap.take();
+            if let KeyAction::TapHold(tap, _, _) = key_action {
+                let term = self.keymap.borrow().behavior.morse.quick_tap_term
+                    .min(Self::morse_timeout(&self.keymap.borrow(), key_action, true));
+                if previous_tap.is_some_and(|(pos, action, time)| {
+                    pos == event.pos && action == *key_action && time.elapsed() < term
+                }) {
+                    self.process_key_action_normal(*tap, event).await;
+                    let now = Instant::now();
+                    self.held_buffer.push(HeldKey::new(
+                        event,
+                        *key_action,
+                        KeyState::ProcessedButReleaseNotReportedYet(*tap),
+                        now,
+                        now,
+                    ));
+                    return;
+                }
+            }
+        }
+
         // First, make the decision for current key and held keys
         let (decision_for_current_key, decisions) = self.make_decisions_for_keys(key_action, event);
 

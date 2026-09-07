@@ -2249,9 +2249,7 @@ checksum = "f17aaa1c6e3dc22b1da4b6bba97d066e354c7945cac2f7852d4e4e7ca7a6b56d"
 name = "totem"
 version = "0.1.0"
 dependencies = [
- "bt-hci",
  "const-gen",
- "cortex-m",
  "cortex-m-rt",
  "defmt 1.0.1",
  "defmt-rtt",
@@ -2262,7 +2260,6 @@ dependencies = [
  "nrf-mpsl",
  "nrf-sdc",
  "panic-probe",
- "rand",
  "rand_chacha",
  "rand_core 0.6.4",
  "rmk",

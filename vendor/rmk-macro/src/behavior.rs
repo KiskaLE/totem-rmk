@@ -80,6 +80,10 @@ fn expand_morse_actions(
 
 fn expand_morse(morse: &Option<MorsesConfig>) -> proc_macro2::TokenStream {
     if let Some(config) = morse {
+        let quick_tap_term = config.quick_tap_term.as_ref().map(|t| {
+            let millis = t.0;
+            quote! { quick_tap_term: ::embassy_time::Duration::from_millis(#millis), }
+        });
         let enable_flow_tap = match config.enable_flow_tap {
             Some(enable) => quote! { enable_flow_tap: #enable, },
             None => quote! {},
@@ -109,6 +113,7 @@ fn expand_morse(morse: &Option<MorsesConfig>) -> proc_macro2::TokenStream {
 
         quote! {
             ::rmk::config::MorsesConfig {
+                #quick_tap_term
                 #enable_flow_tap
                 #prior_idle_time
                 default_profile: #default_profile,

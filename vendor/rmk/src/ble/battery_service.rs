@@ -7,7 +7,7 @@ use trouble_host::prelude::*;
 
 use super::ble_server::Server;
 use crate::ble::SLEEPING_STATE;
-use crate::input_device::battery::{BATTERY_UPDATE, BatteryState};
+use crate::input_device::battery::{BATTERY_UPDATE, BatteryState, current_battery_percent};
 use crate::keyboard::LAST_KEY_TIMESTAMP;
 
 /// Battery service
@@ -41,7 +41,11 @@ impl<P: PacketPool> BleBatteryServer<'_, '_, '_, P> {
         // First report after connected
         let first_report = async {
             loop {
-                if let BatteryState::Normal(level) = BATTERY_UPDATE.wait().await {
+                let battery_state = match current_battery_percent() {
+                    Some(level) => BatteryState::Normal(level),
+                    None => BATTERY_UPDATE.wait().await,
+                };
+                if let BatteryState::Normal(level) = battery_state {
                     if let Err(e) = self.battery_level.notify(self.conn, &level).await {
                         error!("Failed to notify battery level: {:?}", e);
                     } else {

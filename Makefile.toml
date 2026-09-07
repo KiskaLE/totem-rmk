@@ -1,20 +1,10 @@
-[tasks.verify-rustup]
-command = "bash"
-args = [
-    "-lc",
-    "command -v rustup >/dev/null 2>&1 || { echo 'This project expects a rustup-managed Rust toolchain. Install rustup, then run: rustup default stable && rustup target add thumbv7em-none-eabihf'; exit 1; }",
-]
-
-[tasks.install-llvm-tools]
-install_crate = { rustup_component_name = "llvm-tools" }
-
 [tasks.flip-link]
 install_crate = { crate_name = "flip-link", binary = "flip-link", test_arg = ["-h"] }
 
 [tasks.build]
 command = "cargo"
 args = ["build", "--release"]
-dependencies = ["verify-rustup", "install-llvm-tools", "flip-link"]
+dependencies = ["flip-link"]
 
 [tasks.objcopy-central]
 install_crate = { crate_name = "cargo-binutils", binary = "cargo", test_arg = [

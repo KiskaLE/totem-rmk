@@ -63,6 +63,10 @@ No            No            DF(1)         No            No            No        
                             _             _             _              _              _             _
 """
 
+[behavior.morse]
+# Tap then hold the same MT/LT key to repeat its tap action; 0ms disables this.
+quick_tap_term = "120ms"
+
 [ble]
 enabled = true
 battery_adc_pin = "P0_31"

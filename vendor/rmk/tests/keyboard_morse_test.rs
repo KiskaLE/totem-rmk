@@ -883,3 +883,145 @@ rusty_fork_test! {
         };
     }
 }
+
+rusty_fork_test! {
+    #[test]
+    fn test_quick_tap_term_enabled() {
+        let mut behavior = BehaviorConfig::default();
+        behavior.morse.quick_tap_term = Duration::from_millis(120);
+        key_sequence_test! {
+            keyboard: create_simple_morse_keyboard(behavior),
+            sequence: [
+                [0, 1, true, 10],
+                [0, 1, false, 50],
+                [0, 1, true, 60],
+                [0, 1, false, 350],
+            ],
+            expected_reports: [
+                [0, [kc_to_u8!(B), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+                [0, [kc_to_u8!(B), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+            ]
+        };
+    }
+}
+
+rusty_fork_test! {
+    #[test]
+    fn test_quick_tap_term_disabled() {
+        let mut behavior = BehaviorConfig::default();
+        behavior.morse.quick_tap_term = Duration::from_millis(0);
+        key_sequence_test! {
+            keyboard: create_simple_morse_keyboard(behavior),
+            sequence: [
+                [0, 1, true, 10],
+                [0, 1, false, 50],
+                [0, 1, true, 60],
+                [0, 1, false, 350],
+            ],
+            expected_reports: [
+                [0, [kc_to_u8!(B), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+                [KC_LSHIFT, [0, 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+            ]
+        };
+    }
+}
+
+rusty_fork_test! {
+    #[test]
+    fn test_quick_tap_term_expired() {
+        let mut behavior = BehaviorConfig::default();
+        behavior.morse.quick_tap_term = Duration::from_millis(120);
+        key_sequence_test! {
+            keyboard: create_simple_morse_keyboard(behavior),
+            sequence: [
+                [0, 1, true, 10],
+                [0, 1, false, 50],
+                [0, 1, true, 180],
+                [0, 1, false, 350],
+            ],
+            expected_reports: [
+                [0, [kc_to_u8!(B), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+                [KC_LSHIFT, [0, 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+            ]
+        };
+    }
+}
+
+rusty_fork_test! {
+    #[test]
+    fn test_quick_tap_term_layer_tap() {
+        let mut behavior = BehaviorConfig::default();
+        behavior.morse.quick_tap_term = Duration::from_millis(120);
+        key_sequence_test! {
+            keyboard: create_simple_morse_keyboard(behavior),
+            sequence: [
+                [0, 3, true, 10],
+                [0, 3, false, 50],
+                [0, 3, true, 60],
+                [0, 3, false, 350],
+            ],
+            expected_reports: [
+                [0, [kc_to_u8!(D), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+                [0, [kc_to_u8!(D), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+            ]
+        };
+    }
+}
+
+rusty_fork_test! {
+    #[test]
+    fn test_quick_tap_term_capped_at_hold_timeout() {
+        let mut behavior = BehaviorConfig::default();
+        behavior.morse.quick_tap_term = Duration::from_millis(500);
+        key_sequence_test! {
+            keyboard: create_simple_morse_keyboard(behavior),
+            sequence: [
+                [0, 1, true, 10],
+                [0, 1, false, 50],
+                [0, 1, true, 300],
+                [0, 1, false, 350],
+            ],
+            expected_reports: [
+                [0, [kc_to_u8!(B), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+                [KC_LSHIFT, [0, 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+            ]
+        };
+    }
+}
+
+rusty_fork_test! {
+    #[test]
+    fn test_quick_tap_term_interrupted() {
+        let mut behavior = BehaviorConfig::default();
+        behavior.morse.quick_tap_term = Duration::from_millis(120);
+        key_sequence_test! {
+            keyboard: create_simple_morse_keyboard(behavior),
+            sequence: [
+                [0, 1, true, 10],
+                [0, 1, false, 50],
+                [0, 0, true, 30],
+                [0, 0, false, 10],
+                [0, 1, true, 30],
+                [0, 1, false, 350],
+            ],
+            expected_reports: [
+                [0, [kc_to_u8!(B), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+                [0, [kc_to_u8!(A), 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+                [KC_LSHIFT, [0, 0, 0, 0, 0, 0]],
+                [0, [0, 0, 0, 0, 0, 0]],
+            ]
+        };
+    }
+}

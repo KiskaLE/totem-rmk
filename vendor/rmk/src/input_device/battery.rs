@@ -51,7 +51,7 @@ fn battery_percent_from_adc_with_divider(val: u16, adc_divider_measured: u32, ad
     }
 }
 
-fn merged_battery_percent() -> Option<u8> {
+pub(crate) fn current_battery_percent() -> Option<u8> {
     let central = CENTRAL_BATTERY_LEVEL.load(Ordering::Acquire);
     let peripheral = PERIPHERAL_BATTERY_LEVEL.load(Ordering::Acquire);
 
@@ -67,7 +67,7 @@ fn merged_battery_percent() -> Option<u8> {
 }
 
 fn publish_merged_battery_level() {
-    if let Some(level) = merged_battery_percent() {
+    if let Some(level) = current_battery_percent() {
         if LAST_REPORTED_BATTERY_LEVEL.swap(level, Ordering::AcqRel) != level {
             BATTERY_UPDATE.signal(BatteryState::Normal(level));
         }
@@ -224,7 +224,7 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                         CENTRAL_BATTERY_LEVEL.store(battery_percent, Ordering::Release);
 
                         #[cfg(feature = "controller")]
-                        if let Some(level) = merged_battery_percent() {
+                        if let Some(level) = current_battery_percent() {
                             send_controller_event(&mut self.controller_pub, ControllerEvent::Battery(level));
                         }
 

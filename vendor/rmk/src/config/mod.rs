@@ -73,6 +73,7 @@ impl Default for TapConfig {
 /// Configuration for morse, tap dance, tap-hold and home row mods
 #[derive(Clone, Debug)]
 pub struct MorsesConfig {
+    pub quick_tap_term: Duration,
     pub enable_flow_tap: bool,
     pub prior_idle_time: Duration, //used only when flow tap is enabled
     pub default_profile: MorseProfile,
@@ -83,6 +84,7 @@ pub struct MorsesConfig {
 impl Default for MorsesConfig {
     fn default() -> Self {
         Self {
+            quick_tap_term: Duration::from_millis(0),
             enable_flow_tap: false,
             prior_idle_time: Duration::from_millis(120),
             default_profile: MorseProfile::new(Some(false), Some(MorseMode::Normal), Some(250u16), Some(250u16)),

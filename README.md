@@ -1,24 +1,25 @@
-### Requirements
+# Totem RMK firmware
 
-Install Rust
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+Firmware for a wireless Totem split keyboard built with RMK and an nRF52840 controller.
 
-Install flip-link, probe-rs and cargo-make
+## Build
 
-# Install flip-link
+Install [Rustup](https://rustup.rs/) and Cargo Make, then build both UF2 images:
 
-cargo install flip-link cargo-make
+```sh
+cargo install cargo-make
+cargo make uf2
+```
 
-# Install probe-rs using scripts
+The build creates `totem-central.uf2` and `totem-peripheral.uf2`. Put each half into bootloader mode and copy the matching image to its USB drive.
 
-# Linux, macOS
+Keyboard hardware, layers, and debounce are configured in `keyboard.toml`.
 
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/probe-rs/probe-rs/releases/latest/download/probe-rs-tools-installer.sh | sh
+## Quick tap
 
-# Windows
-
-irm https://github.com/probe-rs/probe-rs/releases/latest/download/probe-rs-tools-installer.ps1 | iex
-
-### Build firmware
-
-cargo make uf2 --release
+Set `quick_tap_term = "120ms"` under `[behavior.morse]` in `keyboard.toml`,
+then rebuild and flash the central half. Tapping an MT/LT key and pressing it
+again within this interval holds its tap action for host auto-repeat.
+Use `"0ms"` to disable it. The effective interval is capped at the key's hold
+timeout. This is independent of Flow Tap and is a build-time setting, not a
+Vial setting.

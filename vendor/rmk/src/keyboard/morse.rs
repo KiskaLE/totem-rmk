@@ -124,6 +124,9 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                             // Trigger the morse action immediately
                             let mut press_event = event;
                             press_event.pressed = true;
+                            if matches!(key_action, KeyAction::TapHold(..)) && pattern == TAP {
+                                self.last_tap = Some((event.pos, *key_action, released_time));
+                            }
                             self.process_key_action_tap(action, press_event).await;
                             self.held_buffer.remove(event.pos); // Remove the key from the held buffer, is like setting to an idle state
                         } else {
@@ -147,6 +150,11 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                     KeyState::ProcessedButReleaseNotReportedYet(action) => {
                         // Releasing a tap-hold action whose pressed HID report is already sent
                         info!("Releasing a morse action whose pressed action is already triggered");
+                        if let KeyAction::TapHold(tap, _, _) = key_action
+                            && action == *tap
+                        {
+                            self.last_tap = Some((event.pos, *key_action, Instant::now()));
+                        }
                         let _ = self.held_buffer.remove(event.pos);
                         // Process the release action
                         debug!("[morse] Releasing morse key: {:?}", event);

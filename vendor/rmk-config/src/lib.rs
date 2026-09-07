@@ -549,6 +549,8 @@ pub struct ForkConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MorsesConfig {
+    /// Tap again within this interval to repeat the tap action; zero disables it.
+    pub quick_tap_term: Option<DurationMillis>,
     pub enable_flow_tap: Option<bool>, //default: false
     /// used in permissive_hold mode
     pub prior_idle_time: Option<DurationMillis>,
