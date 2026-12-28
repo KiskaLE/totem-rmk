@@ -31,7 +31,7 @@ These keys select the connection, and the keyboard remembers it:
 
 By default, they are in the first row of the `adjust` layer. A keymap saved in the keyboard survives flashing, so if you have already used the keyboard, add them in Vial.
 
-The red LED of the dongle is on until the first key press arrives. Vial doesn't work through the dongle, use Bluetooth or a USB cable for it.
+The red LED of the dongle is on until the first key press arrives. Vial doesn't work through the dongle. Connect the central half with a USB cable, the dongle can stay selected, or switch to Bluetooth.
 
 The first build creates `dongle.key`, the secret that protects the link. Keep it, because the keyboard and its dongles have to be built with the same key. The images of the central half and the dongle contain it too, so don't publish them.
 
