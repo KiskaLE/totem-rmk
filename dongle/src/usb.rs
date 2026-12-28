@@ -1,5 +1,7 @@
 //! USB side of the dongle. The computer sees a keyboard, a mouse, media and system keys.
+//! It can also ask for the battery of the keyboard.
 
+use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_executor::Spawner;
@@ -9,13 +11,14 @@ use embassy_nrf::peripherals::USBD;
 use embassy_nrf::usb::vbus_detect::{self, HardwareVbusDetect};
 use embassy_nrf::{bind_interrupts, Peri};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::signal::Signal;
-use embassy_time::{with_timeout, Duration, Timer};
+use embassy_time::{with_timeout, Duration, Instant, Timer};
 use embassy_usb::class::hid::{HidWriter, ReportId, RequestHandler, State};
 use embassy_usb::control::OutResponse;
 use embassy_usb::{Builder, Handler, UsbDevice};
 use static_cell::StaticCell;
-use totem_link::{Held, Kind, Report};
+use totem_link::{Battery, Held, Kind, Report};
 use usbd_hid::descriptor::{
     KeyboardReport, MediaKeyboardReport, MouseReport, SerializedDescriptor, SystemControlReport,
 };
@@ -43,6 +46,29 @@ const fn write_timeout(kind: Kind) -> Duration {
     }
 }
 
+/// A feature report for `tray/TotemTray.cs`: the left half and the right half in percent (255 if
+/// it is unknown) and how many minutes ago it came (2 bytes).
+const BATTERY_DESCRIPTOR: &[u8] = &[
+    0x06, 0xBA, 0xFF, // Usage Page (Vendor Defined)
+    0x09, 0x01, // Usage (1)
+    0xA1, 0x01, // Collection (Application)
+    0x09, 0x02, //   Usage (2)
+    0x15, 0x00, //   Logical Minimum (0)
+    0x26, 0xFF, 0x00, //   Logical Maximum (255)
+    0x75, 0x08, //   Report Size (8)
+    0x95, 0x04, //   Report Count (4)
+    0xB1, 0x02, //   Feature (Data, Variable, Absolute)
+    0xC0, // End Collection
+];
+
+/// The last battery levels from the keyboard and when they came.
+static BATTERY: CriticalSectionMutex<Cell<Option<(Battery, Instant)>>> =
+    CriticalSectionMutex::new(Cell::new(None));
+
+pub fn update_battery(battery: Battery) {
+    BATTERY.lock(|last| last.set(Some((battery, Instant::now()))));
+}
+
 static IS_ASLEEP: AtomicBool = AtomicBool::new(false);
 static WAKE_UP: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -67,7 +93,8 @@ pub fn start(spawner: Spawner, usb: Peri<'static, USBD>) -> Computer {
     static CONTROL_BUFFER: StaticCell<[u8; 64]> = StaticCell::new();
     static EVENTS: StaticCell<Events> = StaticCell::new();
     static KEYBOARD_EVENTS: StaticCell<Events> = StaticCell::new();
-    static STATES: StaticCell<[State; Kind::ALL.len()]> = StaticCell::new();
+    static BATTERY_EVENTS: StaticCell<BatteryEvents> = StaticCell::new();
+    static STATES: StaticCell<[State; Kind::ALL.len() + 1]> = StaticCell::new();
 
     let mut builder = Builder::new(
         driver,
@@ -80,7 +107,7 @@ pub fn start(spawner: Spawner, usb: Peri<'static, USBD>) -> Computer {
     builder.handler(EVENTS.init(Events));
 
     let mut states = STATES
-        .init([const { State::new() }; Kind::ALL.len()])
+        .init([const { State::new() }; Kind::ALL.len() + 1])
         .iter_mut();
     let mut keyboard_events = Some(KEYBOARD_EVENTS.init(Events));
     let writers = Kind::ALL.map(|kind| {
@@ -100,6 +127,14 @@ pub fn start(spawner: Spawner, usb: Peri<'static, USBD>) -> Computer {
         };
         HidWriter::new(&mut builder, states.next().unwrap(), config)
     });
+    // HID requires the endpoint, but nothing is ever sent over it.
+    let config = embassy_usb::class::hid::Config {
+        report_descriptor: BATTERY_DESCRIPTOR,
+        request_handler: Some(BATTERY_EVENTS.init(BatteryEvents)),
+        poll_ms: 255,
+        max_packet_size: MAX_REPORT as u16,
+    };
+    HidWriter::<_, MAX_REPORT>::new(&mut builder, states.next().unwrap(), config);
 
     spawner.must_spawn(run(builder.build()));
     Computer {
@@ -179,5 +214,22 @@ impl RequestHandler for Events {
             LEDS.store(*leds, Ordering::Relaxed);
         }
         OutResponse::Accepted
+    }
+}
+
+struct BatteryEvents;
+
+impl RequestHandler for BatteryEvents {
+    fn get_report(&mut self, id: ReportId, report: &mut [u8]) -> Option<usize> {
+        if id != ReportId::Feature(0) {
+            return None;
+        }
+        let (battery, received) = BATTERY
+            .lock(Cell::get)
+            .unwrap_or_else(|| (Battery::default(), Instant::now()));
+        let minutes = u16::try_from(received.elapsed().as_secs() / 60).unwrap_or(u16::MAX);
+        report[..2].copy_from_slice(&battery.to_bytes());
+        report[2..4].copy_from_slice(&minutes.to_le_bytes());
+        Some(4)
     }
 }

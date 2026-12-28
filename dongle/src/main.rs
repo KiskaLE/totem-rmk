@@ -61,6 +61,7 @@ async fn main(spawner: Spawner) {
         }
         if let Some(received) = received {
             led.set_high();
+            usb::update_battery(received.battery);
             computer.send(&received.report).await;
         }
     }

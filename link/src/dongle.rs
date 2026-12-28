@@ -2,8 +2,8 @@
 
 use crate::crypto::{Aes128, Key, Session, NONCE_LEN};
 use crate::frame::{
-    Frame, Status, ACK, ACK_HEADER, ACK_LEN, DATA, DATA_HEADER, DATA_LEN, GREETING_HEADER, HELLO,
-    HELLO_LEN, WELCOME, WELCOME_LEN,
+    Battery, Frame, Status, ACK, ACK_HEADER, ACK_LEN, DATA, DATA_HEADER, DATA_LEN, GREETING_HEADER,
+    HELLO, HELLO_LEN, WELCOME, WELCOME_LEN,
 };
 use crate::keyboard::read_u32;
 use crate::Report;
@@ -20,6 +20,7 @@ struct Peer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Received {
     pub report: Report,
+    pub battery: Battery,
     /// The first one of a session. Whatever was held before may have been released since.
     pub first: bool,
 }
@@ -119,9 +120,16 @@ impl<A: Aes128> Dongle<A> {
             if !room {
                 return None;
             }
-            let mut bytes = [0; Report::LEN];
-            bytes.copy_from_slice(&payload[DATA_HEADER..][..Report::LEN]);
-            received = Report::from_bytes(bytes).map(|report| Received { report, first });
+            let content = &payload[DATA_HEADER..];
+            let mut report = [0; Report::LEN];
+            report.copy_from_slice(&content[..Report::LEN]);
+            let mut battery = [0; Battery::LEN];
+            battery.copy_from_slice(&content[Report::LEN..][..Battery::LEN]);
+            received = Report::from_bytes(report).map(|report| Received {
+                report,
+                battery: Battery::from_bytes(battery),
+                first,
+            });
         }
         if first {
             self.active = self.pending.take();

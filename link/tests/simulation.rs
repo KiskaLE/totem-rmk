@@ -7,11 +7,11 @@ use std::task::{Context, Poll, Waker};
 
 use cipher::{BlockEncrypt, KeyInit};
 use totem_link::dongle::Received;
-use totem_link::frame::{airtime_us, Frame, Status};
+use totem_link::frame::{airtime_us, Frame, Status, MAX_PAYLOAD};
 use totem_link::hop::{Position, CHANNELS, CYCLE_US};
 use totem_link::keyboard::Radio;
 use totem_link::slot::{Exchange, Step, SLOT_US};
-use totem_link::{Aes128, Dongle, Key, Keyboard, Kind, Report};
+use totem_link::{Aes128, Battery, Dongle, Key, Keyboard, Kind, Report};
 
 const KEY: Key = Key::new(*b"only for testing");
 
@@ -452,6 +452,28 @@ fn passes_on_the_lock_leds() {
 }
 
 #[test]
+fn passes_on_the_battery() {
+    let mut simulation = Simulation::new(14);
+    let levels = [
+        Battery::default(),
+        Battery {
+            left: Some(100),
+            right: None,
+        },
+        Battery {
+            left: Some(0),
+            right: Some(73),
+        },
+    ];
+    for (i, battery) in levels.into_iter().enumerate() {
+        simulation.keyboard.set_battery(battery);
+        assert!(simulation.deliver(key(i)));
+        let (_, received) = simulation.air.dongles[0].received.last().unwrap();
+        assert_eq!((received.report, received.battery), (key(i), battery));
+    }
+}
+
+#[test]
 fn ignores_strangers() {
     let mut simulation = Simulation::new(11);
     simulation.keyboard = Keyboard::new(Software, Key::new(*b"some other key.."));
@@ -493,7 +515,7 @@ fn ignores_garbage() {
     let recording = std::mem::take(&mut simulation.air.recording);
     let air = &mut simulation.air;
     for i in 0..200_000 {
-        let mut bytes = [0; 24];
+        let mut bytes = [0; 1 + MAX_PAYLOAD];
         for byte in &mut bytes {
             *byte = air.random.next() as u8;
         }
@@ -501,14 +523,14 @@ fn ignores_garbage() {
         if i % 2 == 0 {
             let (frame, bit) = (
                 recording[i / 2 % recording.len()],
-                air.random.below(24 * 8) as usize,
+                air.random.below(bytes.len() as u64 * 8) as usize,
             );
-            // SAFETY: a frame has 24 bytes.
+            // SAFETY: a frame has the same length.
             unsafe { ptr::copy_nonoverlapping(frame.as_ptr(), bytes.as_mut_ptr(), bytes.len()) };
             bytes[bit / 8] ^= 1 << (bit % 8);
         }
         let mut frame = Frame::EMPTY;
-        // SAFETY: a frame has 24 bytes. The radio writes to it in the same way.
+        // SAFETY: a frame has the same length. The radio writes to it in the same way.
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), frame.as_mut_ptr(), bytes.len()) };
         let handled = air.dongles[0].link.handle(&frame, Status::default(), true);
         assert!(handled.received.is_none());

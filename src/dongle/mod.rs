@@ -11,8 +11,9 @@ use rand_core::SeedableRng;
 use rmk::channel::LED_SIGNAL;
 use rmk::dongle::{DongleCommand, DONGLE_CHANNEL};
 use rmk::hid::Report as HidReport;
+use rmk::input_device::battery::battery_levels;
 use rmk::types::led_indicator::LedIndicator;
-use totem_link::{Address, Aes128, Held, Key, Keyboard, Kind, Report};
+use totem_link::{Address, Aes128, Battery, Held, Key, Keyboard, Kind, Report};
 
 use self::radio::Slots;
 
@@ -105,6 +106,8 @@ where
 
     async fn deliver(&mut self, report: &Report) {
         let (was_connected, leds) = (self.keyboard.is_connected(), self.keyboard.leds());
+        let [left, right] = battery_levels();
+        self.keyboard.set_battery(Battery { left, right });
         self.keyboard.deliver(&mut self.slots, report).await;
         if self.keyboard.is_connected() != was_connected {
             defmt::info!("Dongle connected: {}", !was_connected);

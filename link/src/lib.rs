@@ -6,11 +6,11 @@
 //! dongle acknowledges it. Every reply tells the keyboard where in the hopping
 //! sequence the dongle is, so the next report usually gets through at once.
 //!
-//! | Frame   | Direction | Plain text                 | Encrypted             | Tag |
-//! |---------|-----------|----------------------------|-----------------------|-----|
-//! | Hello   | keyboard  | type, nonce (8)            |                       | 8   |
-//! | Welcome | dongle    | type, nonce (8)            | [`frame::Status`] (4) | 8   |
-//! | Data    | keyboard  | type, session, counter (4) | [`Report`] (9)        | 8   |
+//! | Frame   | Direction | Plain text                 | Encrypted                     | Tag |
+//! |---------|-----------|----------------------------|-------------------------------|-----|
+//! | Hello   | keyboard  | type, nonce (8)            |                               | 8   |
+//! | Welcome | dongle    | type, nonce (8)            | [`frame::Status`] (4)         | 8   |
+//! | Data    | keyboard  | type, session, counter (4) | [`Report`] (9), [`Battery`] (2) | 8 |
 //! | Ack     | dongle    | type, session, counter (4), own counter (4) | [`frame::Status`] (4) | 8 |
 //!
 //! Both sides share one secret [`Key`]. Hello and Welcome exchange random
@@ -33,5 +33,6 @@ pub mod slot;
 
 pub use crypto::{Address, Aes128, Key};
 pub use dongle::Dongle;
+pub use frame::Battery;
 pub use keyboard::Keyboard;
 pub use report::{Held, Kind, Report};

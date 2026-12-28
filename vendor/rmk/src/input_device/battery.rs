@@ -51,14 +51,18 @@ fn battery_percent_from_adc_with_divider(val: u16, adc_divider_measured: u32, ad
     }
 }
 
-pub(crate) fn current_battery_percent() -> Option<u8> {
-    let central = CENTRAL_BATTERY_LEVEL.load(Ordering::Acquire);
-    let peripheral = PERIPHERAL_BATTERY_LEVEL.load(Ordering::Acquire);
+/// Battery levels of the central and of the peripheral in percent, if they are known.
+pub fn battery_levels() -> [Option<u8>; 2] {
+    [&CENTRAL_BATTERY_LEVEL, &PERIPHERAL_BATTERY_LEVEL].map(|level| {
+        let level = level.load(Ordering::Acquire);
+        (level != BATTERY_UNKNOWN).then_some(level)
+    })
+}
 
-    match (
-        (central != BATTERY_UNKNOWN).then_some(central),
-        (peripheral != BATTERY_UNKNOWN).then_some(peripheral),
-    ) {
+pub(crate) fn current_battery_percent() -> Option<u8> {
+    let [central, peripheral] = battery_levels();
+
+    match (central, peripheral) {
         (Some(central), Some(peripheral)) => Some(central.min(peripheral)),
         (Some(central), None) => Some(central),
         (None, Some(peripheral)) => Some(peripheral),

@@ -20,7 +20,7 @@ pub(crate) const ACK_HEADER: usize = 1 + 1 + 4 + 4;
 
 pub(crate) const HELLO_LEN: usize = GREETING_HEADER + TAG_LEN;
 pub(crate) const WELCOME_LEN: usize = GREETING_HEADER + Status::LEN + TAG_LEN;
-pub(crate) const DATA_LEN: usize = DATA_HEADER + Report::LEN + TAG_LEN;
+pub(crate) const DATA_LEN: usize = DATA_HEADER + Report::LEN + Battery::LEN + TAG_LEN;
 pub(crate) const ACK_LEN: usize = ACK_HEADER + Status::LEN + TAG_LEN;
 
 /// A frame in the layout used by the RADIO: the length followed by the payload.
@@ -59,6 +59,28 @@ impl Frame {
 /// Time on air: preamble, address, length, payload and CRC at 2 Mbit/s.
 pub const fn airtime_us(payload_len: usize) -> u32 {
     (1 + 5 + 1 + payload_len as u32 + 3) * 4
+}
+
+/// Charge of both halves in percent, unless it is unknown. The keyboard sends it
+/// to the dongle with every report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Battery {
+    pub left: Option<u8>,
+    pub right: Option<u8>,
+}
+
+impl Battery {
+    pub const LEN: usize = 2;
+    const UNKNOWN: u8 = u8::MAX;
+
+    pub fn to_bytes(self) -> [u8; Self::LEN] {
+        [self.left, self.right].map(|level| level.unwrap_or(Self::UNKNOWN))
+    }
+
+    pub(crate) fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
+        let [left, right] = bytes.map(|level| (level != Self::UNKNOWN).then_some(level));
+        Self { left, right }
+    }
 }
 
 /// What the dongle tells the keyboard in every reply.

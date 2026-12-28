@@ -19,7 +19,7 @@ embassy-nrf = { version = "0.8", features = ["nrf52840", "time-driver-rtc1", "un
 embassy-sync = "0.7"
 embassy-time = { version = "0.5", features = ["tick-hz-32_768"] }
 # One handler for each HID interface and one for the state of the bus.
-embassy-usb = { version = "0.5", features = ["max-handler-count-5"] }
+embassy-usb = { version = "0.5", features = ["max-interface-count-5", "max-handler-count-6"] }
 static_cell = "2"
 totem-link = { path = "../link", features = ["radio"] }
 usbd-hid = "0.9"

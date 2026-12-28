@@ -4,7 +4,8 @@ use core::future::Future;
 
 use crate::crypto::{Aes128, Key, Session, NONCE_LEN};
 use crate::frame::{
-    Frame, Status, ACK_HEADER, DATA, DATA_HEADER, DATA_LEN, GREETING_HEADER, HELLO, HELLO_LEN,
+    Battery, Frame, Status, ACK_HEADER, DATA, DATA_HEADER, DATA_LEN, GREETING_HEADER, HELLO,
+    HELLO_LEN,
 };
 use crate::hop::{Anchor, Sweep};
 use crate::slot::{Exchange, Request};
@@ -45,6 +46,7 @@ pub struct Keyboard<A> {
     peer: Option<Peer>,
     anchor: Option<Anchor>,
     leds: u8,
+    battery: Battery,
 }
 
 impl<A: Aes128> Keyboard<A> {
@@ -55,6 +57,7 @@ impl<A: Aes128> Keyboard<A> {
             peer: None,
             anchor: None,
             leds: 0,
+            battery: Battery::default(),
         }
     }
 
@@ -66,6 +69,11 @@ impl<A: Aes128> Keyboard<A> {
     /// Lock LEDs of the computer as of the last reply.
     pub fn leds(&self) -> u8 {
         self.leds
+    }
+
+    /// The dongle gets it together with the next report.
+    pub fn set_battery(&mut self, battery: Battery) {
+        self.battery = battery;
     }
 
     /// Delivers one report. Returns false if the dongle didn't answer in time.
@@ -153,7 +161,9 @@ impl<A: Aes128> Keyboard<A> {
         payload[0] = DATA;
         payload[1] = peer.session.id;
         payload[2..DATA_HEADER].copy_from_slice(&peer.counter.to_le_bytes());
-        payload[DATA_HEADER..][..Report::LEN].copy_from_slice(&report.to_bytes());
+        let content = &mut payload[DATA_HEADER..];
+        content[..Report::LEN].copy_from_slice(&report.to_bytes());
+        content[Report::LEN..][..Battery::LEN].copy_from_slice(&self.battery.to_bytes());
         peer.session
             .seal(&self.aes, peer.counter, payload, DATA_HEADER);
         Some(Request::data(frame))
