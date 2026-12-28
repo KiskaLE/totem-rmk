@@ -151,11 +151,10 @@ pub(crate) async fn run_ble<
     // Load current connection type
     #[cfg(feature = "storage")]
     {
-        let mut buf: [u8; 16] = [0; 16];
-        let mut saved = read_storage!(storage, &get_connection_type_key(), buf);
+        let mut saved = read_storage!(storage, &get_connection_type_key(), storage.buffer);
         if cfg!(feature = "dongle") && !matches!(saved, Ok(Some(_))) {
             // It may have been saved before the dongle was supported
-            saved = read_storage!(storage, &(StorageKeys::ConnectionType as u32), buf);
+            saved = read_storage!(storage, &(StorageKeys::ConnectionType as u32), storage.buffer);
         }
         if let Ok(Some(StorageData::ConnectionType(conn_type))) = saved {
             CONNECTION_TYPE.store(conn_type, Ordering::SeqCst);

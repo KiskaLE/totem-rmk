@@ -1150,6 +1150,8 @@ const fn get_buffer_size() -> usize {
 
 #[macro_export]
 /// Helper macro for reading storage config
+///
+/// The search also reads other items, so the buffer has to be large enough for all of them.
 macro_rules! read_storage {
     ($storage: ident, $key: expr, $buf: expr) => {
         ::sequential_storage::map::fetch_item::<u32, $crate::storage::StorageData, _>(

@@ -228,11 +228,9 @@ impl<'a, C: Controller + ControllerCmdAsync<LeSetPhy>, P: PacketPool> ProfileMan
         }
         debug!("Loaded {} bond info", self.bonded_devices.len());
 
-        let mut buf: [u8; 128] = [0; 128];
-
         // Load current active profile, save to `ACTIVE_PROFILE`
         if let Ok(Some(StorageData::ActiveBleProfile(profile))) =
-            read_storage!(storage, &(StorageKeys::ActiveBleProfile as u32), buf)
+            read_storage!(storage, &(StorageKeys::ActiveBleProfile as u32), storage.buffer)
         {
             debug!("Loaded active profile: {}", profile);
             ACTIVE_PROFILE.store(profile, Ordering::SeqCst);
