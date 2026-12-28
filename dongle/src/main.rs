@@ -1,7 +1,8 @@
 //! USB dongle for the Totem keyboard.
 //!
 //! It receives reports from the keyboard over the 2.4 GHz link and passes them on to the
-//! computer. It knows nothing about the keymap, that stays in the keyboard.
+//! computer. It knows nothing about the keymap, that stays in the keyboard. If Vial wants to
+//! change it, the dongle passes its messages on.
 
 #![no_main]
 #![no_std]
@@ -39,9 +40,10 @@ async fn main(spawner: Spawner) {
     // The red LED of the XIAO nRF52840, it lights until the keyboard connects.
     let mut led = Output::new(p.P0_26, Level::Low, OutputDrive::Standard);
 
+    let mut rng = Rng::new_blocking(p.RNG);
     let mut seed = [0; 16];
-    Rng::new_blocking(p.RNG).blocking_fill_bytes(&mut seed);
-    radio::start(p.RADIO, p.TIMER3, KEY, seed);
+    rng.blocking_fill_bytes(&mut seed);
+    radio::start(p.RADIO, p.TIMER3, KEY, seed, rng.blocking_next_u32());
     let mut computer = usb::start(spawner, p.USBD);
 
     loop {

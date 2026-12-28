@@ -1,7 +1,8 @@
 //! USB side of the dongle. The computer sees a keyboard, a mouse, media and system keys.
-//! It can also ask for the battery of the keyboard.
+//! It can also ask for the battery of the keyboard and change its keymap with Vial.
 
 use core::cell::Cell;
+use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_executor::Spawner;
@@ -9,21 +10,22 @@ use embassy_futures::select::{select, Either};
 use embassy_nrf::interrupt::{self, InterruptExt, Priority};
 use embassy_nrf::peripherals::USBD;
 use embassy_nrf::usb::vbus_detect::{self, HardwareVbusDetect};
-use embassy_nrf::{bind_interrupts, Peri};
+use embassy_nrf::{bind_interrupts, pac, Peri};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{with_timeout, Duration, Instant, Timer};
-use embassy_usb::class::hid::{HidWriter, ReportId, RequestHandler, State};
+use embassy_usb::class::hid::{HidReaderWriter, HidWriter, ReportId, RequestHandler, State};
 use embassy_usb::control::OutResponse;
 use embassy_usb::{Builder, Handler, UsbDevice};
+use heapless::String;
 use static_cell::StaticCell;
 use totem_link::{Battery, Held, Kind, Report};
 use usbd_hid::descriptor::{
     KeyboardReport, MediaKeyboardReport, MouseReport, SerializedDescriptor, SystemControlReport,
 };
 
-use crate::radio::{LEDS, REPORTS};
+use crate::radio::{ask, ANSWER, LEDS, REPORTS};
 
 bind_interrupts!(struct Irqs {
     CLOCK_POWER => vbus_detect::InterruptHandler;
@@ -33,6 +35,10 @@ bind_interrupts!(struct Irqs {
 type Driver = embassy_nrf::usb::Driver<'static, HardwareVbusDetect>;
 
 const MAX_REPORT: usize = 8;
+const VIAL_MESSAGE: usize = 32;
+
+/// Vial only shows devices with this in their serial number.
+const VIAL_SERIAL: &str = "vial:f64c2b3c";
 
 /// How long the computer may take to wake up.
 const WAKE_UP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -46,6 +52,9 @@ const fn write_timeout(kind: Kind) -> Duration {
     }
 }
 
+/// How long an answer for Vial may wait until the computer fetches the previous one.
+const VIAL_TIMEOUT: Duration = Duration::from_millis(50);
+
 /// A feature report for `tray/TotemTray.cs`: the left half and the right half in percent (255 if
 /// it is unknown) and how many minutes ago it came (2 bytes).
 const BATTERY_DESCRIPTOR: &[u8] = &[
@@ -58,6 +67,22 @@ const BATTERY_DESCRIPTOR: &[u8] = &[
     0x75, 0x08, //   Report Size (8)
     0x95, 0x04, //   Report Count (4)
     0xB1, 0x02, //   Feature (Data, Variable, Absolute)
+    0xC0, // End Collection
+];
+
+/// Vial looks for this usage page and usage.
+const VIAL_DESCRIPTOR: &[u8] = &[
+    0x06, 0x60, 0xFF, // Usage Page (Vendor Defined)
+    0x09, 0x61, // Usage (0x61)
+    0xA1, 0x01, // Collection (Application)
+    0x15, 0x00, //   Logical Minimum (0)
+    0x26, 0xFF, 0x00, //   Logical Maximum (255)
+    0x75, 0x08, //   Report Size (8)
+    0x95, 0x20, //   Report Count (32)
+    0x09, 0x62, //   Usage (0x62)
+    0x81, 0x02, //   Input (Data, Variable, Absolute)
+    0x09, 0x63, //   Usage (0x63)
+    0x91, 0x02, //   Output (Data, Variable, Absolute)
     0xC0, // End Collection
 ];
 
@@ -85,6 +110,7 @@ pub fn start(spawner: Spawner, usb: Peri<'static, USBD>) -> Computer {
     let mut config = embassy_usb::Config::new(0x4c4b, 0x4644);
     config.manufacturer = Some("Totem");
     config.product = Some("Totem Dongle");
+    config.serial_number = Some(serial_number());
     config.max_power = 100;
     config.supports_remote_wakeup = true;
 
@@ -94,7 +120,7 @@ pub fn start(spawner: Spawner, usb: Peri<'static, USBD>) -> Computer {
     static EVENTS: StaticCell<Events> = StaticCell::new();
     static KEYBOARD_EVENTS: StaticCell<Events> = StaticCell::new();
     static BATTERY_EVENTS: StaticCell<BatteryEvents> = StaticCell::new();
-    static STATES: StaticCell<[State; Kind::ALL.len() + 1]> = StaticCell::new();
+    static STATES: StaticCell<[State; Kind::ALL.len() + 2]> = StaticCell::new();
 
     let mut builder = Builder::new(
         driver,
@@ -107,7 +133,7 @@ pub fn start(spawner: Spawner, usb: Peri<'static, USBD>) -> Computer {
     builder.handler(EVENTS.init(Events));
 
     let mut states = STATES
-        .init([const { State::new() }; Kind::ALL.len() + 1])
+        .init([const { State::new() }; Kind::ALL.len() + 2])
         .iter_mut();
     let mut keyboard_events = Some(KEYBOARD_EVENTS.init(Events));
     let writers = Kind::ALL.map(|kind| {
@@ -135,12 +161,30 @@ pub fn start(spawner: Spawner, usb: Peri<'static, USBD>) -> Computer {
         max_packet_size: MAX_REPORT as u16,
     };
     HidWriter::<_, MAX_REPORT>::new(&mut builder, states.next().unwrap(), config);
+    let config = embassy_usb::class::hid::Config {
+        report_descriptor: VIAL_DESCRIPTOR,
+        request_handler: None,
+        poll_ms: 1,
+        max_packet_size: VIAL_MESSAGE as u16,
+    };
+    let vial = HidReaderWriter::new(&mut builder, states.next().unwrap(), config);
 
     spawner.must_spawn(run(builder.build()));
+    spawner.must_spawn(run_vial(vial));
     Computer {
         writers,
         held: Held::default(),
     }
+}
+
+/// The second part tells the dongles apart.
+fn serial_number() -> &'static str {
+    static SERIAL_NUMBER: StaticCell<String<24>> = StaticCell::new();
+    let serial_number = SERIAL_NUMBER.init(String::new());
+    let chip = pac::FICR.deviceid(0).read();
+    // There is enough space.
+    let _ = write!(serial_number, "{VIAL_SERIAL}:{chip:08x}");
+    serial_number
 }
 
 #[embassy_executor::task]
@@ -152,6 +196,33 @@ async fn run(mut device: UsbDevice<'static, Driver>) {
         if let Either::Second(()) = select(device.wait_resume(), WAKE_UP.wait()).await {
             // Fails if the computer doesn't want to be woken up.
             let _ = device.remote_wakeup().await;
+        }
+    }
+}
+
+/// Passes the messages of Vial on.
+#[embassy_executor::task]
+async fn run_vial(interface: HidReaderWriter<'static, Driver, VIAL_MESSAGE, VIAL_MESSAGE>) {
+    let (mut reader, mut writer) = interface.split();
+    loop {
+        let mut question = [0; VIAL_MESSAGE];
+        let answer = match select(reader.read(&mut question), ANSWER.wait()).await {
+            Either::First(Ok(_)) => ask(question),
+            Either::First(Err(_)) => {
+                // The computer isn't connected.
+                reader.ready().await;
+                ANSWER.reset();
+                None
+            }
+            Either::Second(answer) => Some(answer),
+        };
+        match answer {
+            // USB can't be used at all while the computer sleeps. Vial will ask again.
+            Some(answer) if !IS_ASLEEP.load(Ordering::Relaxed) => {
+                // Vial may have been closed in the meantime.
+                let _ = with_timeout(VIAL_TIMEOUT, writer.write(&answer)).await;
+            }
+            _ => {}
         }
     }
 }

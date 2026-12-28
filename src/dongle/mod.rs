@@ -1,18 +1,22 @@
-//! Delivers the reports of the keyboard to a USB dongle over its own 2.4 GHz link.
+//! Delivers the reports of the keyboard to a USB dongle over its own 2.4 GHz link and answers
+//! the questions that Vial has on the other side.
 
 mod radio;
 
-use core::future::Future;
+use core::future::{pending, Future};
 
-use embassy_time::{with_timeout, Duration};
+use embassy_futures::select::{select, select3, Either, Either3};
+use embassy_time::{Duration, Instant, Timer};
 use nrf_sdc::mpsl::MultiprotocolServiceLayer;
 use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rmk::channel::LED_SIGNAL;
+use rmk::dongle::vial::{self, ANSWER, QUESTION};
 use rmk::dongle::{DongleCommand, DONGLE_CHANNEL};
 use rmk::hid::Report as HidReport;
 use rmk::input_device::battery::battery_levels;
 use rmk::types::led_indicator::LedIndicator;
+use totem_link::vial::Message;
 use totem_link::{Address, Aes128, Battery, Held, Key, Keyboard, Kind, Report};
 
 use self::radio::Slots;
@@ -28,11 +32,29 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 /// How long to stay ready for the next report.
 const REST_DELAY: Duration = Duration::from_secs(2);
 
+enum Event {
+    Command(DongleCommand),
+    /// RMK has answered Vial.
+    Answer(vial::Message),
+    /// It is time to repeat what is held down.
+    Repeat,
+    /// It is time to ask the dongle whether Vial wants something.
+    Poll,
+    /// Nothing has happened for a while.
+    Rest,
+}
+
 pub struct DongleLink<F> {
     setup: Option<F>,
     keyboard: Keyboard<HardwareAes>,
     slots: Slots,
     held: Held,
+    /// When the last report was sent.
+    reported: Instant,
+    /// When to stop being ready for more.
+    rest: Instant,
+    was_connected: bool,
+    leds: u8,
 }
 
 impl<F, T, E> DongleLink<F>
@@ -54,6 +76,10 @@ where
             keyboard: Keyboard::new(aes, KEY),
             slots: Slots::new(mpsl, address, random),
             held: Held::default(),
+            reported: Instant::MIN,
+            rest: Instant::MIN,
+            was_connected: false,
+            leds: 0,
         }
     }
 
@@ -64,8 +90,8 @@ where
             }
         }
         loop {
-            match self.next_command().await {
-                Some(DongleCommand::Report(report)) => {
+            match self.next_event().await {
+                Event::Command(DongleCommand::Report(report)) => {
                     let report = convert(report);
                     self.held.update(&report);
                     // Without the dongle, only the last report is worth trying.
@@ -73,47 +99,89 @@ where
                         self.deliver(&report).await;
                     }
                 }
-                Some(DongleCommand::Stop) => {
+                Event::Command(DongleCommand::Stop) => {
                     for release in core::mem::take(&mut self.held).releases() {
                         self.deliver(&release).await;
                     }
+                    self.keyboard.stop_polling();
                 }
-                None => {
+                Event::Answer(vial::Message { id, data }) => {
+                    self.keyboard.answer(Message { id, data });
+                }
+                Event::Repeat => {
                     for report in self.held.reports() {
                         self.deliver(&report).await;
                     }
                 }
+                Event::Poll => self.poll().await,
+                Event::Rest => self.slots.rest().await,
             }
         }
     }
 
-    /// Returns nothing if it is time to repeat what is held down.
-    async fn next_command(&mut self) -> Option<DongleCommand> {
-        if self.held.is_empty() {
-            if let Ok(command) = with_timeout(REST_DELAY, DONGLE_CHANNEL.receive()).await {
-                return Some(command);
-            }
-            self.slots.rest().await;
-            return Some(DONGLE_CHANNEL.receive().await);
-        }
+    async fn next_event(&self) -> Event {
         let interval = if self.keyboard.is_connected() {
             REPEAT_INTERVAL
         } else {
             RETRY_INTERVAL
         };
-        with_timeout(interval, DONGLE_CHANNEL.receive()).await.ok()
+        let repeat = (!self.held.is_empty()).then_some((self.reported + interval, Event::Repeat));
+        let poll = self.keyboard.next_poll_us();
+        let poll = poll.map(|at_us| (Instant::from_micros(at_us), Event::Poll));
+        let rest = (!self.slots.is_resting()).then_some((self.rest, Event::Rest));
+        let next = [repeat, poll, rest]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(at, _)| *at);
+        let timeout = async {
+            match next {
+                Some((at, event)) => {
+                    Timer::at(at).await;
+                    event
+                }
+                None => pending().await,
+            }
+        };
+
+        // If more of them are ready, the first one wins.
+        match select3(DONGLE_CHANNEL.receive(), ANSWER.wait(), timeout).await {
+            Either3::First(command) => Event::Command(command),
+            Either3::Second(answer) => Event::Answer(answer),
+            Either3::Third(event) => event,
+        }
     }
 
     async fn deliver(&mut self, report: &Report) {
-        let (was_connected, leds) = (self.keyboard.is_connected(), self.keyboard.leds());
         let [left, right] = battery_levels();
         self.keyboard.set_battery(Battery { left, right });
         self.keyboard.deliver(&mut self.slots, report).await;
-        if self.keyboard.is_connected() != was_connected {
-            defmt::info!("Dongle connected: {}", !was_connected);
+        self.reported = Instant::now();
+        self.rest = self.reported + REST_DELAY;
+        self.pass_on_changes();
+    }
+
+    async fn poll(&mut self) {
+        // It must not delay reports.
+        let poll = self.keyboard.poll(&mut self.slots);
+        if let Either::Second(Some(question)) =
+            select(DONGLE_CHANNEL.ready_to_receive(), poll).await
+        {
+            let Message { id, data } = question;
+            QUESTION.signal(vial::Message { id, data });
+            self.rest = Instant::now() + REST_DELAY;
         }
-        if self.keyboard.leds() != leds {
-            LED_SIGNAL.signal(LedIndicator::from_bits(self.keyboard.leds()));
+        self.pass_on_changes();
+    }
+
+    fn pass_on_changes(&mut self) {
+        let is_connected = self.keyboard.is_connected();
+        if is_connected != self.was_connected {
+            self.was_connected = is_connected;
+            defmt::info!("Dongle connected: {}", is_connected);
+        }
+        if self.keyboard.leds() != self.leds {
+            self.leds = self.keyboard.leds();
+            LED_SIGNAL.signal(LedIndicator::from_bits(self.leds));
         }
     }
 }

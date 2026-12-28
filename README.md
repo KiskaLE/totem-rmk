@@ -17,9 +17,9 @@ Keyboard hardware, layers, and debounce are configured in `keyboard.toml`.
 
 ## Dongle
 
-The dongle is a Seeed Studio XIAO nRF52840 plugged into the computer, no other parts are needed. It only passes on what the keyboard sends. The keymap stays in the keyboard, and the keyboard still works over Bluetooth without the dongle.
+The dongle is a Seeed Studio XIAO nRF52840 plugged into the computer, no other parts are needed. It only connects the keyboard with the computer. The keymap stays in the keyboard, and the keyboard still works over Bluetooth without the dongle.
 
-Flash `totem-dongle.uf2` to the dongle and `totem-central.uf2` to the central half. Every computer can have its own dongle with the same image. If more of them are in range, the keyboard uses the one that answers first.
+Flash `totem-dongle.uf2` to the dongle and `totem-central.uf2` to the central half. Both have to come from the same version of this repository. Every computer can have its own dongle with the same image. If more of them are in range, the keyboard uses the one that answers first.
 
 These keys select the connection, and the keyboard remembers it:
 
@@ -31,7 +31,11 @@ These keys select the connection, and the keyboard remembers it:
 
 By default, they are in the first row of the `adjust` layer. A keymap saved in the keyboard survives flashing, so if you have already used the keyboard, add them in Vial.
 
-The red LED of the dongle is on until the first key press arrives. Vial doesn't work through the dongle. Connect the central half with a USB cable, the dongle can stay selected, or switch to Bluetooth.
+The red LED of the dongle is on until the first key press arrives.
+
+Vial works through the dongle too. The dongle can't contact the keyboard first, so after you open Vial, press a key that types something, for example Shift. Until then, the window of Vial doesn't respond. If you don't press anything for 20 seconds, Vial shows an error. Click *Refresh* and press a key. After that, changes go through right away. Only if you don't change anything for ten minutes, the next change needs a key press again.
+
+Vial also works over a USB cable, even if the dongle is selected, and over Bluetooth.
 
 The first build creates `dongle.key`, the secret that protects the link. Keep it, because the keyboard and its dongles have to be built with the same key. The images of the central half and the dongle contain it too, so don't publish them.
 

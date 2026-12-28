@@ -2,14 +2,18 @@
 
 use crate::crypto::{NONCE_LEN, TAG_LEN};
 use crate::hop::Position;
+use crate::vial::Message;
 use crate::Report;
 
-pub const MAX_PAYLOAD: usize = DATA_LEN;
+pub const MAX_PAYLOAD: usize = QUESTION_LEN;
 
 pub(crate) const HELLO: u8 = 1;
 pub(crate) const WELCOME: u8 = 2;
 pub(crate) const DATA: u8 = 3;
 pub(crate) const ACK: u8 = 4;
+pub(crate) const POLL: u8 = 5;
+pub(crate) const QUESTION: u8 = 6;
+pub(crate) const ANSWER: u8 = 7;
 
 /// type, nonce
 pub(crate) const GREETING_HEADER: usize = 1 + NONCE_LEN;
@@ -21,7 +25,10 @@ pub(crate) const ACK_HEADER: usize = 1 + 1 + 4 + 4;
 pub(crate) const HELLO_LEN: usize = GREETING_HEADER + TAG_LEN;
 pub(crate) const WELCOME_LEN: usize = GREETING_HEADER + Status::LEN + TAG_LEN;
 pub(crate) const DATA_LEN: usize = DATA_HEADER + Report::LEN + Battery::LEN + TAG_LEN;
-pub(crate) const ACK_LEN: usize = ACK_HEADER + Status::LEN + TAG_LEN;
+pub(crate) const POLL_LEN: usize = DATA_HEADER + TAG_LEN;
+pub(crate) const ANSWER_LEN: usize = DATA_HEADER + Message::LEN + TAG_LEN;
+pub(crate) const ACK_LEN: usize = ACK_HEADER + Status::LEN + 1 + TAG_LEN;
+pub(crate) const QUESTION_LEN: usize = ACK_HEADER + Status::LEN + Message::LEN + TAG_LEN;
 
 /// A frame in the layout used by the RADIO: the length followed by the payload.
 #[derive(Clone, Copy, Debug)]

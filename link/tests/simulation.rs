@@ -1,5 +1,6 @@
 //! Runs the keyboard against dongles in simulated time.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::pin;
 use std::ptr;
@@ -11,6 +12,7 @@ use totem_link::frame::{airtime_us, Frame, Status, MAX_PAYLOAD};
 use totem_link::hop::{Position, CHANNELS, CYCLE_US};
 use totem_link::keyboard::Radio;
 use totem_link::slot::{Exchange, Step, SLOT_US};
+use totem_link::vial::{Message, Questions};
 use totem_link::{Aes128, Battery, Dongle, Key, Keyboard, Kind, Report};
 
 const KEY: Key = Key::new(*b"only for testing");
@@ -57,6 +59,8 @@ struct Receiver {
     room: bool,
     leds: u8,
     received: Vec<(u64, Received)>,
+    questions: Questions,
+    vial: Vial,
 }
 
 impl Receiver {
@@ -68,6 +72,8 @@ impl Receiver {
             room: true,
             leds: 0,
             received: Vec::new(),
+            questions: Questions::new(u32::from(seed) << 24),
+            vial: Vial::default(),
         }
     }
 
@@ -93,6 +99,8 @@ struct Air {
     drift_ppm: i64,
     loss_percent: u64,
     jammed: Option<u8>,
+    /// When something more important comes than the current exchange.
+    interrupted_us: u64,
     recording: Vec<Frame>,
 }
 
@@ -106,6 +114,7 @@ impl Air {
             drift_ppm: 0,
             loss_percent: 0,
             jammed: None,
+            interrupted_us: u64::MAX,
             recording: Vec::new(),
         }
     }
@@ -153,10 +162,16 @@ impl Air {
                 leds: dongle.leds,
                 position: dongle.position(self.now_us),
             };
-            let handled = dongle.link.handle(frame, status, dongle.room);
+            dongle.vial.run_until(self.now_us, &mut dongle.questions);
+            let question = dongle.questions.waiting(self.now_us);
+            let handled = dongle.link.handle(frame, status, dongle.room, question);
             dongle
                 .received
                 .extend(handled.received.map(|received| (self.now_us, received)));
+            if let Some(answer) = handled.answer {
+                let answer = dongle.questions.answer(&answer, self.now_us);
+                dongle.vial.receive(answer, self.now_us);
+            }
             let reply_us = self.now_us + dongle.thinking_us + RAMP_UP_US;
             replies.extend(handled.reply.map(|reply| (reply_us, reply)));
         }
@@ -229,7 +244,7 @@ impl Radio for Air {
                 }
                 Step::Finish => {
                     assert!(self.now_us + 50 <= end_us, "the slot was exceeded");
-                    return Some(exchange);
+                    break;
                 }
             };
             assert!(
@@ -237,6 +252,11 @@ impl Radio for Air {
                 "{step:?} came too late"
             );
         }
+        if self.now_us >= self.interrupted_us {
+            // Whatever happened during the slot, nobody will know.
+            std::future::pending::<()>().await;
+        }
+        Some(exchange)
     }
 
     fn random(&mut self) -> [u8; 8] {
@@ -244,8 +264,91 @@ impl Radio for Air {
     }
 }
 
+/// Time that a message spends on USB and in the system.
+const USB_US: u64 = 1_000;
+
+/// Does what Vial does. See `hid_send` in its source code.
+#[derive(Default)]
+struct Vial {
+    is_open: bool,
+    /// What to ask and how long it takes until the next question.
+    script: VecDeque<([u8; 32], u64)>,
+    /// When it asks or when it asked.
+    asks_us: u64,
+    is_reading: bool,
+    attempts: u64,
+    /// Answers that it hasn't read yet.
+    inbox: VecDeque<(u64, [u8; 32])>,
+    /// How long it waited for each answer.
+    times: Vec<u64>,
+}
+
+impl Vial {
+    const ATTEMPTS: u64 = 20;
+
+    fn receive(&mut self, answer: Option<[u8; 32]>, now_us: u64) {
+        // The system throws away what nobody reads.
+        if self.is_open {
+            self.inbox
+                .extend(answer.map(|answer| (now_us + USB_US, answer)));
+        }
+    }
+
+    fn run_until(&mut self, now_us: u64, questions: &mut Questions) {
+        while let Some((question, thinking_us)) = self.script.front() {
+            if !self.is_reading {
+                if self.asks_us > now_us {
+                    return;
+                }
+                self.attempts += 1;
+                assert!(self.attempts <= Self::ATTEMPTS, "no answer");
+                self.is_reading = true;
+                let answer = questions.ask(*question, self.asks_us);
+                self.receive(answer, self.asks_us);
+                continue;
+            }
+            let timeout_us = self.asks_us + 500_000;
+            match self.inbox.front() {
+                Some(&(at_us, answer)) if at_us <= timeout_us.min(now_us) => {
+                    // Vial itself wouldn't notice a wrong answer.
+                    assert_eq!(answer, answer_to(question), "answer to another question");
+                    let read_us = at_us.max(self.asks_us);
+                    let waited_us = (self.attempts - 1) * 1_000_000 + read_us - self.asks_us;
+                    self.times.push(waited_us);
+                    self.asks_us = read_us + thinking_us;
+                    self.inbox.pop_front();
+                    self.script.pop_front();
+                    self.is_reading = false;
+                    self.attempts = 0;
+                }
+                _ if timeout_us <= now_us => {
+                    self.asks_us = timeout_us + 500_000;
+                    self.is_reading = false;
+                }
+                _ => return,
+            }
+        }
+        assert!(self.inbox.is_empty(), "one answer too many");
+    }
+}
+
+fn answer_to(question: &[u8; 32]) -> [u8; 32] {
+    question.map(|byte| byte ^ 0xa5)
+}
+
+/// The part of RMK that answers Vial.
+#[derive(Default)]
+struct Service {
+    last_id: Option<u32>,
+    /// How long it takes at most.
+    slowness_us: u64,
+    answer: Option<(u64, Message)>,
+    questions: Vec<[u8; 32]>,
+}
+
 struct Simulation {
     keyboard: Keyboard<Software>,
+    service: Service,
     air: Air,
 }
 
@@ -257,20 +360,95 @@ impl Simulation {
         air.dongles.push(Receiver::new(1, started_us));
         Self {
             keyboard: Keyboard::new(Software, KEY),
+            service: Service {
+                slowness_us: 1_000,
+                ..Service::default()
+            },
             air,
         }
     }
 
     fn deliver(&mut self, report: Report) -> bool {
-        let mut delivery = pin!(self.keyboard.deliver(&mut self.air, &report));
-        // The simulated radio never waits in real time.
-        match delivery
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(delivered) => delivered,
-            Poll::Pending => unreachable!(),
+        run(self.keyboard.deliver(&mut self.air, &report)).unwrap()
+    }
+
+    /// Nobody types, but the keyboard takes care of Vial.
+    fn pause(&mut self, duration_us: u64) {
+        let end_us = self.air.now_us + duration_us;
+        self.air.interrupted_us = end_us;
+        loop {
+            let answer_us = self.service.answer.map(|(at_us, _)| at_us);
+            let poll_us = self.keyboard.next_poll_us();
+            let next_us = answer_us
+                .into_iter()
+                .chain(poll_us)
+                .fold(end_us, |first, us| first.min(us));
+            self.air.now_us = self.air.now_us.max(next_us);
+            if self.air.now_us >= end_us {
+                break;
+            }
+            if answer_us == Some(next_us) {
+                let (_, answer) = self.service.answer.take().unwrap();
+                self.keyboard.answer(answer);
+                continue;
+            }
+            if let Some(Some(question)) = run(self.keyboard.poll(&mut self.air)) {
+                self.ask(question);
+            }
         }
+        self.air.interrupted_us = u64::MAX;
+        for dongle in &mut self.air.dongles {
+            dongle
+                .vial
+                .run_until(self.air.now_us, &mut dongle.questions);
+        }
+    }
+
+    fn ask(&mut self, question: Message) {
+        if self.service.last_id == Some(question.id) {
+            return;
+        }
+        self.service.last_id = Some(question.id);
+        self.service.questions.push(question.data);
+        let ready_us = self.air.now_us + self.air.random.below(self.service.slowness_us);
+        let data = answer_to(&question.data);
+        self.service.answer = Some((ready_us, Message { data, ..question }));
+    }
+
+    /// Vial starts to ask. Returns its questions.
+    fn open_vial(&mut self, count: usize) -> Vec<[u8; 32]> {
+        let script = VecDeque::from_iter((0..count).map(|i| {
+            let mut question = [0; 32];
+            // It often asks the same thing again.
+            question[0] = self.air.random.below(2) as u8;
+            question[1..9].copy_from_slice(&(i / 5).to_le_bytes());
+            let thinking_us = match self.air.random.below(100) {
+                0 => self.air.random.below(60_000_000),
+                _ => 500 + self.air.random.below(2_500),
+            };
+            (question, thinking_us)
+        }));
+        let questions = script.iter().map(|(question, _)| *question).collect();
+        self.air.dongles[0].vial = Vial {
+            is_open: true,
+            script,
+            asks_us: self.air.now_us,
+            ..Vial::default()
+        };
+        self.service.questions.clear();
+        questions
+    }
+
+    /// Waits until Vial has all the answers. Returns the sorted times it waited for them.
+    fn finish_vial(&mut self) -> Vec<u64> {
+        while !self.air.dongles[0].vial.script.is_empty() {
+            self.pause(100_000);
+        }
+        // Would there be anything more?
+        self.pause(5_000_000);
+        let mut times = std::mem::take(&mut self.air.dongles[0].vial.times);
+        times.sort_unstable();
+        times
     }
 
     /// Delivers different reports with pauses of up to `pause_us` between them.
@@ -278,9 +456,10 @@ impl Simulation {
     fn type_reports(&mut self, count: usize, pause_us: u64) -> Vec<u64> {
         let mut times = Vec::new();
         for i in 0..count {
-            self.air.now_us += self.air.random.below(pause_us);
+            let pause_us = self.air.random.below(pause_us);
+            let pressed_us = self.air.now_us + pause_us;
+            self.pause(pause_us);
             let report = key(i);
-            let pressed_us = self.air.now_us;
             let already_received = self.air.dongles[0].received.len();
             assert!(self.deliver(report), "report {i} wasn't delivered");
 
@@ -295,6 +474,14 @@ impl Simulation {
         }
         times.sort_unstable();
         times
+    }
+}
+
+/// The simulated radio never waits in real time. Returns nothing if it was interrupted.
+fn run<T>(future: impl Future<Output = T>) -> Option<T> {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => Some(value),
+        Poll::Pending => None,
     }
 }
 
@@ -474,6 +661,121 @@ fn passes_on_the_battery() {
 }
 
 #[test]
+fn answers_vial() {
+    for (loss_percent, limit_us) in [(0, 25_000), (20, 100_000)] {
+        let mut simulation = Simulation::new(15);
+        simulation.air.loss_percent = loss_percent;
+        let questions = simulation.open_vial(5_000);
+        assert!(simulation.deliver(key(0)));
+        let times = simulation.finish_vial();
+        print("answers for Vial", &times);
+        assert!(simulation.service.questions == questions, "not once each");
+        assert!(times[times.len() / 2] < limit_us);
+        assert!(times[times.len() - 1] < 400_000, "Vial had to repeat it");
+    }
+}
+
+#[test]
+fn answers_vial_after_a_key_is_pressed() {
+    for seed in 0..500 {
+        let mut simulation = Simulation::new(seed);
+        // Vial doesn't wait for some of the answers long enough.
+        simulation.service.slowness_us = [1_000, 1_200_000][seed as usize % 2];
+        let questions = simulation.open_vial(50);
+        let pause_us = simulation.air.random.below(18_000_000);
+        simulation.pause(pause_us);
+        assert_eq!(simulation.service.questions.len(), 0);
+        assert!(simulation.deliver(key(0)));
+        simulation.finish_vial();
+        assert!(simulation.service.questions == questions, "not once each");
+    }
+}
+
+#[test]
+fn forgets_the_question_of_a_closed_vial() {
+    for seed in 0..500 {
+        let mut simulation = Simulation::new(seed);
+        for is_connected in [false, true] {
+            simulation.open_vial(1_000);
+            let pause_us = simulation.air.random.below(3_000_000);
+            simulation.pause(pause_us);
+            simulation.air.dongles[0].vial = Vial::default();
+            simulation.keyboard.stop_polling();
+            simulation.service.questions.clear();
+            simulation.pause(1_500_000);
+            assert!(simulation.deliver(key(0)));
+            simulation.pause(1_000_000);
+            assert_eq!(simulation.service.questions.len(), 0, "{is_connected}");
+
+            let questions = simulation.open_vial(20);
+            assert!(simulation.deliver(key(1)));
+            simulation.finish_vial();
+            assert!(simulation.service.questions == questions, "not once each");
+        }
+    }
+}
+
+#[test]
+fn answers_vial_after_a_restart() {
+    let mut simulation = Simulation::new(16);
+    let mut questions = simulation.open_vial(5_000);
+    while !simulation.air.dongles[0].vial.script.is_empty() {
+        simulation.keyboard = Keyboard::new(Software, KEY);
+        (simulation.service.answer, simulation.service.last_id) = (None, None);
+        assert!(simulation.deliver(key(0)));
+        let pause_us = simulation.air.random.below(3_000_000);
+        simulation.pause(pause_us);
+
+        // The keyboard finds out by itself, because it comes for the questions.
+        let seed = simulation.air.random.next() as u8;
+        simulation.air.dongles[0].link = Dongle::new(Software, KEY, [seed; 16]);
+        simulation.pause(1_000_000);
+        for is_first in [true, false] {
+            assert!(simulation.deliver(key(1)));
+            let (_, received) = simulation.air.dongles[0].received.last().unwrap();
+            assert_eq!(received.first, is_first);
+        }
+    }
+    // The keyboard could have answered again what it had forgotten.
+    simulation.service.questions.dedup();
+    questions.dedup();
+    assert!(simulation.service.questions == questions);
+}
+
+#[test]
+fn vial_does_not_delay_reports() {
+    let mut simulation = Simulation::new(17);
+    simulation.type_reports(1, 1);
+    let questions = simulation.open_vial(20_000);
+    let times = simulation.type_reports(5_000, 200_000);
+    print("typing while Vial loads", &times);
+    assert!(times[times.len() / 2] < 6_000);
+    assert!(times[times.len() * 99 / 100] < 12_000);
+    assert!(simulation.service.questions.len() > 1_000);
+    assert!(questions.starts_with(&simulation.service.questions));
+}
+
+#[test]
+fn polls_only_while_vial_may_be_open() {
+    let mut simulation = Simulation::new(18);
+    let frames = |simulation: &mut Simulation, seconds: u64| {
+        simulation.air.recording.clear();
+        simulation.pause(seconds * 1_000_000);
+        simulation.air.recording.len()
+    };
+    assert!(simulation.deliver(key(0)));
+    assert_eq!(frames(&mut simulation, 3_600), 0);
+
+    simulation.open_vial(1);
+    assert!(simulation.deliver(key(1)));
+    simulation.finish_vial();
+    let slow = frames(&mut simulation, 60);
+    assert!((200..=300).contains(&slow), "{slow} frames a minute");
+    frames(&mut simulation, 600);
+    assert_eq!(frames(&mut simulation, 3_600), 0);
+}
+
+#[test]
 fn ignores_strangers() {
     let mut simulation = Simulation::new(11);
     simulation.keyboard = Keyboard::new(Software, Key::new(*b"some other key.."));
@@ -494,7 +796,7 @@ fn ignores_recorded_frames() {
     for dongle in [&mut simulation.air.dongles[0].link, &mut { restarted }] {
         for frame in recording.iter().chain(&recording) {
             assert!(dongle
-                .handle(frame, Status::default(), true)
+                .handle(frame, Status::default(), true, None)
                 .received
                 .is_none());
         }
@@ -532,7 +834,9 @@ fn ignores_garbage() {
         let mut frame = Frame::EMPTY;
         // SAFETY: a frame has the same length. The radio writes to it in the same way.
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), frame.as_mut_ptr(), bytes.len()) };
-        let handled = air.dongles[0].link.handle(&frame, Status::default(), true);
+        let handled = air.dongles[0]
+            .link
+            .handle(&frame, Status::default(), true, None);
         assert!(handled.received.is_none());
         let is_original = recording
             .iter()

@@ -5,7 +5,10 @@
 //! request on the channels picked by [`Sweep`] until there is a reply.
 //! All times passed to and from it count from the start of the slot.
 
-use crate::frame::{airtime_us, Frame, ACK, ACK_LEN, DATA_HEADER, WELCOME, WELCOME_LEN};
+use crate::frame::{
+    airtime_us, Frame, ACK, ACK_LEN, ANSWER, DATA_HEADER, HELLO, POLL, QUESTION, QUESTION_LEN,
+    WELCOME, WELCOME_LEN,
+};
 use crate::hop::Sweep;
 
 /// The slot to ask for. Fits two attempts to deliver a report. It is kept short
@@ -31,6 +34,8 @@ const LISTEN_OVERHEAD_US: u32 = 50;
 /// From the end of our frame until the address of the reply has been received.
 /// The dongle checks our frame and encrypts the reply in the meantime.
 const ACK_WINDOW_US: u32 = 330;
+/// Messages of Vial are longer, so it takes more time.
+const MESSAGE_WINDOW_US: u32 = 450;
 /// The dongle also has to set up a session.
 const WELCOME_WINDOW_US: u32 = 600;
 
@@ -39,42 +44,35 @@ const WELCOME_WINDOW_US: u32 = 600;
 pub struct Request {
     frame: Frame,
     window_us: u32,
+    /// Length of the longest reply.
     reply_len: usize,
-    reply_start: [u8; DATA_HEADER],
-    reply_start_len: usize,
 }
 
 impl Request {
-    pub(crate) fn hello(frame: Frame) -> Self {
-        let mut reply_start = [0; DATA_HEADER];
-        reply_start[0] = WELCOME;
+    pub(crate) fn new(frame: Frame) -> Self {
+        let (window_us, reply_len) = match frame.payload().first() {
+            Some(&HELLO) => (WELCOME_WINDOW_US, WELCOME_LEN),
+            Some(&POLL) => (MESSAGE_WINDOW_US, QUESTION_LEN),
+            Some(&ANSWER) => (MESSAGE_WINDOW_US, ACK_LEN),
+            _ => (ACK_WINDOW_US, ACK_LEN),
+        };
         Self {
             frame,
-            window_us: WELCOME_WINDOW_US,
-            reply_len: WELCOME_LEN,
-            reply_start,
-            reply_start_len: 1,
-        }
-    }
-
-    pub(crate) fn data(frame: Frame) -> Self {
-        // An acknowledgement starts like the frame it belongs to.
-        let mut reply_start = [0; DATA_HEADER];
-        reply_start.copy_from_slice(&frame.payload()[..DATA_HEADER]);
-        reply_start[0] = ACK;
-        Self {
-            frame,
-            window_us: ACK_WINDOW_US,
-            reply_len: ACK_LEN,
-            reply_start,
-            reply_start_len: DATA_HEADER,
+            window_us,
+            reply_len,
         }
     }
 
     fn is_answered_by(&self, reply: &Frame) -> bool {
-        let payload = reply.payload();
-        payload.len() == self.reply_len
-            && payload.starts_with(&self.reply_start[..self.reply_start_len])
+        let (request, reply) = (self.frame.payload(), reply.payload());
+        match (request.first(), reply.first()) {
+            (Some(&HELLO), Some(&WELCOME)) => return reply.len() == WELCOME_LEN,
+            (Some(&POLL), Some(&QUESTION)) if reply.len() == QUESTION_LEN => {}
+            (_, Some(&ACK)) if reply.len() == ACK_LEN => {}
+            _ => return false,
+        }
+        // The session and the counter are the same as in our frame.
+        reply.get(1..DATA_HEADER) == request.get(1..DATA_HEADER)
     }
 
     fn attempt_us(&self) -> u32 {
@@ -222,5 +220,35 @@ impl Exchange {
             .answered
             .then_some((self.reply, self.started_us + u64::from(self.sent_us)));
         (reply, self.sweep)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{ANSWER_LEN, DATA, DATA_LEN, POLL_LEN};
+
+    fn frame(kind: u8, len: usize, counter: u8) -> Frame {
+        let mut frame = Frame::with_len(len);
+        frame.payload_mut()[..3].copy_from_slice(&[kind, 7, counter]);
+        frame
+    }
+
+    #[test]
+    fn recognizes_the_reply() {
+        for (kind, len) in [(DATA, DATA_LEN), (ANSWER, ANSWER_LEN), (POLL, POLL_LEN)] {
+            let request = Request::new(frame(kind, len, 1));
+            assert!(request.is_answered_by(&frame(ACK, ACK_LEN, 1)));
+            assert!(!request.is_answered_by(&frame(ACK, ACK_LEN - 1, 1)));
+            assert!(!request.is_answered_by(&frame(kind, len, 1)));
+            // Only a poll asks for a question.
+            assert_eq!(
+                request.is_answered_by(&frame(QUESTION, QUESTION_LEN, 1)),
+                kind == POLL
+            );
+            // These belong to an earlier frame.
+            assert!(!request.is_answered_by(&frame(ACK, ACK_LEN, 0)));
+            assert!(!request.is_answered_by(&frame(QUESTION, QUESTION_LEN, 0)));
+        }
     }
 }

@@ -104,6 +104,10 @@ impl Slots {
         self.crystal = None;
     }
 
+    pub fn is_resting(&self) -> bool {
+        self.crystal.is_none()
+    }
+
     fn is_crystal_running(&self) -> bool {
         let mut is_running = 0;
         // SAFETY: MPSL is running.

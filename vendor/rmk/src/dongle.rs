@@ -4,6 +4,9 @@
 //! commands from [`DONGLE_CHANNEL`]. The lock LEDs of the host can be passed back
 //! over [`LED_SIGNAL`](crate::channel::LED_SIGNAL).
 
+#[cfg(feature = "vial")]
+pub mod vial;
+
 use embassy_sync::channel::Channel;
 
 use crate::RawMutex;

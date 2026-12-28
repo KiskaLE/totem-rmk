@@ -53,6 +53,8 @@ use crate::state::{ConnectionState, ConnectionType};
 #[cfg(feature = "usb_log")]
 use crate::usb::add_usb_logger;
 use crate::{CONNECTION_STATE, run_keyboard};
+#[cfg(all(feature = "dongle", feature = "vial"))]
+use crate::{dongle::vial::DongleVialReaderWriter, host::run_host_communicate_task};
 pub(crate) mod battery_service;
 pub(crate) mod ble_server;
 pub(crate) mod device_info;
@@ -418,7 +420,11 @@ pub(crate) async fn run_ble<
                             UsbHostReaderWriter::new(&mut host_reader_writer),
                             #[cfg(feature = "vial")]
                             rmk_config.vial_config,
-                            core::future::pending::<()>(), // Run until another connection is selected
+                            // It never ends, so this runs until another connection is selected
+                            #[cfg(feature = "vial")]
+                            run_host_communicate_task(keymap, DongleVialReaderWriter::new(), rmk_config.vial_config),
+                            #[cfg(not(feature = "vial"))]
+                            core::future::pending::<()>(),
                             BleLedReader {},
                             DongleWriter {},
                         );

@@ -4,15 +4,16 @@ use core::future::Future;
 
 use crate::crypto::{Aes128, Key, Session, NONCE_LEN};
 use crate::frame::{
-    Battery, Frame, Status, ACK_HEADER, DATA, DATA_HEADER, DATA_LEN, GREETING_HEADER, HELLO,
-    HELLO_LEN,
+    Battery, Frame, Status, ACK_HEADER, ANSWER, ANSWER_LEN, DATA, DATA_HEADER, DATA_LEN,
+    GREETING_HEADER, HELLO, HELLO_LEN, POLL, POLL_LEN, QUESTION,
 };
 use crate::hop::{Anchor, Sweep};
 use crate::slot::{Exchange, Request};
+use crate::vial::{Message, Polling};
 use crate::Report;
 
-/// How long to try to deliver a report to a connected dongle. Reports wait in a
-/// queue in the meantime, so a short disturbance doesn't lose any keys.
+/// How long to try to reach a connected dongle. Reports wait in a queue in the
+/// meantime, so a short disturbance doesn't lose any keys.
 const CONNECTED_PATIENCE_US: u64 = 1_000_000;
 
 /// The same without a dongle. Short, so that typing out of range doesn't pile up.
@@ -34,9 +35,21 @@ pub trait Radio {
     fn random(&mut self) -> [u8; NONCE_LEN];
 }
 
+/// What the keyboard has for the dongle.
+enum Content<'a> {
+    Report(&'a Report),
+    Poll,
+    Answer(&'a Message),
+}
+
+/// A genuine reply of the dongle.
+struct Reply {
+    question: Option<Message>,
+}
+
 struct Peer {
     session: Session,
-    /// Counter of the last report.
+    /// Counter of the last frame.
     counter: u32,
 }
 
@@ -47,6 +60,7 @@ pub struct Keyboard<A> {
     anchor: Option<Anchor>,
     leds: u8,
     battery: Battery,
+    polling: Polling,
 }
 
 impl<A: Aes128> Keyboard<A> {
@@ -58,6 +72,7 @@ impl<A: Aes128> Keyboard<A> {
             anchor: None,
             leds: 0,
             battery: Battery::default(),
+            polling: Polling::default(),
         }
     }
 
@@ -80,8 +95,43 @@ impl<A: Aes128> Keyboard<A> {
     ///
     /// The report may have been delivered even then, only the replies got lost.
     pub async fn deliver(&mut self, radio: &mut impl Radio, report: &Report) -> bool {
+        self.exchange(radio, Content::Report(report))
+            .await
+            .is_some()
+    }
+
+    /// When to call [`Self::poll`] the next time, unless Vial seems to be closed.
+    pub fn next_poll_us(&self) -> Option<u64> {
+        self.polling.next_us().filter(|_| self.is_connected())
+    }
+
+    /// Delivers the answer for Vial or comes for a question. The question may be the same as
+    /// the last time as long as its answer hasn't been delivered.
+    ///
+    /// It can be cancelled at any time and called again.
+    pub async fn poll(&mut self, radio: &mut impl Radio) -> Option<Message> {
+        let answer = self.polling.answer;
+        let content = answer.as_ref().map_or(Content::Poll, Content::Answer);
+        let reply = self.exchange(radio, content).await?;
+        self.polling.answer = None;
+        self.polling.polled_us = radio.now_us();
+        reply.question
+    }
+
+    /// Gives the answer to a question from [`Self::poll`].
+    pub fn answer(&mut self, answer: Message) {
+        self.polling.answer = Some(answer);
+    }
+
+    /// Doesn't care about Vial until there is another question.
+    pub fn stop_polling(&mut self) {
+        self.polling = Polling::default();
+    }
+
+    /// Repeats the content until the dongle replies. Returns nothing if it takes too long.
+    async fn exchange(&mut self, radio: &mut impl Radio, content: Content<'_>) -> Option<Reply> {
         let started_us = radio.now_us();
-        let mut data = self.seal(report);
+        let mut data = self.seal(&content);
         let mut sweep = match data {
             Some(_) => Sweep::follow(self.anchor, started_us),
             None => Sweep::search(self.anchor),
@@ -111,19 +161,19 @@ impl<A: Aes128> Keyboard<A> {
             };
 
             if data.is_some() {
-                if self.acknowledged(&mut reply, sent_us) {
-                    return true;
+                if let Some(reply) = self.acknowledged(&mut reply, sent_us) {
+                    return Some(reply);
                 }
             } else if self.welcomed(&nonce, &mut reply, sent_us) {
                 sweep = Sweep::follow(self.anchor, radio.now_us());
-                data = self.seal(report);
+                data = self.seal(&content);
                 patience_us = CONNECTED_PATIENCE_US;
                 silent_slots = 0;
             }
         }
 
         self.peer = None;
-        false
+        None
     }
 
     fn hello(&self, nonce: &[u8; NONCE_LEN]) -> Request {
@@ -132,7 +182,7 @@ impl<A: Aes128> Keyboard<A> {
         payload[0] = HELLO;
         payload[1..GREETING_HEADER].copy_from_slice(nonce);
         payload[GREETING_HEADER..].copy_from_slice(&self.key.sign_hello(&self.aes, nonce));
-        Request::hello(frame)
+        Request::new(frame)
     }
 
     /// Starts a session if the reply to our Hello is genuine.
@@ -152,33 +202,49 @@ impl<A: Aes128> Keyboard<A> {
         true
     }
 
-    /// Prepares a report for sending, unless there is no session.
-    fn seal(&mut self, report: &Report) -> Option<Request> {
+    /// Prepares a frame of the session, unless there is none.
+    fn seal(&mut self, content: &Content) -> Option<Request> {
         let peer = self.peer.as_mut()?;
         peer.counter += 1;
-        let mut frame = Frame::with_len(DATA_LEN);
+        let (kind, len) = match content {
+            Content::Report(_) => (DATA, DATA_LEN),
+            Content::Poll => (POLL, POLL_LEN),
+            Content::Answer(_) => (ANSWER, ANSWER_LEN),
+        };
+        let mut frame = Frame::with_len(len);
         let payload = frame.payload_mut();
-        payload[0] = DATA;
+        payload[0] = kind;
         payload[1] = peer.session.id;
         payload[2..DATA_HEADER].copy_from_slice(&peer.counter.to_le_bytes());
-        let content = &mut payload[DATA_HEADER..];
-        content[..Report::LEN].copy_from_slice(&report.to_bytes());
-        content[Report::LEN..][..Battery::LEN].copy_from_slice(&self.battery.to_bytes());
+        let body = &mut payload[DATA_HEADER..];
+        match content {
+            Content::Report(report) => {
+                body[..Report::LEN].copy_from_slice(&report.to_bytes());
+                body[Report::LEN..][..Battery::LEN].copy_from_slice(&self.battery.to_bytes());
+            }
+            Content::Poll => {}
+            Content::Answer(answer) => body[..Message::LEN].copy_from_slice(&answer.to_bytes()),
+        }
         peer.session
             .seal(&self.aes, peer.counter, payload, DATA_HEADER);
-        Some(Request::data(frame))
+        Some(Request::new(frame))
     }
 
-    /// Checks an acknowledgement. The exchange already made sure it belongs to our last report.
-    fn acknowledged(&mut self, reply: &mut Frame, sent_us: u64) -> bool {
-        let Some(peer) = &self.peer else { return false };
+    /// Checks a reply. The exchange already made sure it belongs to our last frame.
+    fn acknowledged(&mut self, reply: &mut Frame, sent_us: u64) -> Option<Reply> {
+        let peer = self.peer.as_ref()?;
         let payload = reply.payload_mut();
         let counter = read_u32(&payload[DATA_HEADER..]);
         if !peer.session.open(&self.aes, counter, payload, ACK_HEADER) {
-            return false;
+            return None;
         }
-        self.update_status(&payload[ACK_HEADER..], sent_us);
-        true
+        let (status, content) = payload[ACK_HEADER..].split_at(Status::LEN);
+        let question = (payload[0] == QUESTION).then(|| Message::from_bytes(content));
+        if question.is_some() || content[0] != 0 {
+            self.polling.asked_us = Some(sent_us);
+        }
+        self.update_status(status, sent_us);
+        Some(Reply { question })
     }
 
     fn update_status(&mut self, bytes: &[u8], sent_us: u64) {

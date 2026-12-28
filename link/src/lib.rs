@@ -6,12 +6,18 @@
 //! dongle acknowledges it. Every reply tells the keyboard where in the hopping
 //! sequence the dongle is, so the next report usually gets through at once.
 //!
-//! | Frame   | Direction | Plain text                 | Encrypted                     | Tag |
-//! |---------|-----------|----------------------------|-------------------------------|-----|
-//! | Hello   | keyboard  | type, nonce (8)            |                               | 8   |
-//! | Welcome | dongle    | type, nonce (8)            | [`frame::Status`] (4)         | 8   |
-//! | Data    | keyboard  | type, session, counter (4) | [`Report`] (9), [`Battery`] (2) | 8 |
-//! | Ack     | dongle    | type, session, counter (4), own counter (4) | [`frame::Status`] (4) | 8 |
+//! | Frame    | Direction | Plain text                 | Encrypted                     | Tag |
+//! |----------|-----------|----------------------------|-------------------------------|-----|
+//! | Hello    | keyboard  | type, nonce (8)            |                               | 8   |
+//! | Welcome  | dongle    | type, nonce (8)            | [`frame::Status`] (4)         | 8   |
+//! | Data     | keyboard  | type, session, counter (4) | [`Report`] (9), [`Battery`] (2) | 8 |
+//! | Poll     | keyboard  | type, session, counter (4) |                               | 8   |
+//! | Answer   | keyboard  | type, session, counter (4) | [`vial::Message`] (36)        | 8   |
+//! | Ack      | dongle    | type, session, counter (4), own counter (4) | [`frame::Status`] (4), whether there is a question (1) | 8 |
+//! | Question | dongle    | type, session, counter (4), own counter (4) | [`frame::Status`] (4), [`vial::Message`] (36) | 8 |
+//!
+//! Polls, Questions and Answers carry the messages of [`vial`], the only reason for the keyboard
+//! to talk without a report. If the dongle has no question, it replies to a Poll with an Ack.
 //!
 //! Both sides share one secret [`Key`]. Hello and Welcome exchange random
 //! nonces and the key of the session is derived from them, so nothing recorded
@@ -30,6 +36,7 @@ pub mod keyboard;
 pub mod radio;
 pub mod report;
 pub mod slot;
+pub mod vial;
 
 pub use crypto::{Address, Aes128, Key};
 pub use dongle::Dongle;

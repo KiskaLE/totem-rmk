@@ -2,18 +2,22 @@
 
 use crate::crypto::{Aes128, Key, Session, NONCE_LEN};
 use crate::frame::{
-    Battery, Frame, Status, ACK, ACK_HEADER, ACK_LEN, DATA, DATA_HEADER, DATA_LEN, GREETING_HEADER,
-    HELLO, HELLO_LEN, WELCOME, WELCOME_LEN,
+    Battery, Frame, Status, ACK, ACK_HEADER, ACK_LEN, ANSWER, ANSWER_LEN, DATA, DATA_HEADER,
+    DATA_LEN, GREETING_HEADER, HELLO, HELLO_LEN, POLL, POLL_LEN, QUESTION, QUESTION_LEN, WELCOME,
+    WELCOME_LEN,
 };
 use crate::keyboard::read_u32;
+use crate::vial::Message;
 use crate::Report;
 
 struct Peer {
     session: Session,
-    /// Counter of the last report from the keyboard.
+    /// Counter of the last frame from the keyboard.
     received: u32,
-    /// Counter of our last acknowledgement.
+    /// Counter of our last reply.
     sent: u32,
+    /// Whether a report has come.
+    has_reported: bool,
 }
 
 /// A new report from the keyboard.
@@ -30,6 +34,8 @@ pub struct Handled {
     /// Has to be sent right away on the channel the frame came from.
     pub reply: Option<Frame>,
     pub received: Option<Received>,
+    /// An answer for Vial.
+    pub answer: Option<Message>,
 }
 
 pub struct Dongle<A> {
@@ -38,8 +44,8 @@ pub struct Dongle<A> {
     seed: [u8; 16],
     nonces: u64,
     active: Option<Peer>,
-    /// Session that waits for its first report. Anybody can replay an old Hello,
-    /// so only a report proves that the keyboard is really there.
+    /// Session that waits for its first frame. Anybody can replay an old Hello,
+    /// so only this frame proves that the keyboard is really there.
     pending: Option<Peer>,
 }
 
@@ -56,19 +62,28 @@ impl<A: Aes128> Dongle<A> {
         }
     }
 
-    /// Handles a frame that passed the CRC check.
+    /// Handles a frame that passed the CRC check. The keyboard learns about the `question`
+    /// that Vial has for it.
     ///
     /// Without `room` for another report, new reports aren't acknowledged. The
     /// keyboard will send them again.
-    pub fn handle(&mut self, frame: &Frame, status: Status, room: bool) -> Handled {
+    pub fn handle(
+        &mut self,
+        frame: &Frame,
+        status: Status,
+        room: bool,
+        question: Option<Message>,
+    ) -> Handled {
         let mut frame = *frame;
         let payload = frame.payload_mut();
         match (payload.first(), payload.len()) {
             (Some(&HELLO), HELLO_LEN) => Handled {
                 reply: self.greet(payload, status),
-                received: None,
+                ..Handled::default()
             },
-            (Some(&DATA), DATA_LEN) => self.receive(payload, status, room).unwrap_or_default(),
+            (Some(&DATA), DATA_LEN) | (Some(&POLL), POLL_LEN) | (Some(&ANSWER), ANSWER_LEN) => self
+                .receive(payload, status, room, question)
+                .unwrap_or_default(),
             _ => Handled::default(),
         }
     }
@@ -95,18 +110,30 @@ impl<A: Aes128> Dongle<A> {
             session,
             received: 0,
             sent: 0,
+            has_reported: false,
         });
         Some(reply)
     }
 
-    fn receive(&mut self, payload: &mut [u8], status: Status, room: bool) -> Option<Handled> {
-        let id = payload[1];
+    fn receive(
+        &mut self,
+        payload: &mut [u8],
+        status: Status,
+        room: bool,
+        question: Option<Message>,
+    ) -> Option<Handled> {
+        let (kind, id) = (payload[0], payload[1]);
         let counter = read_u32(&payload[2..]);
-        let first = self
+        let is_pending = self
             .pending
             .as_ref()
             .is_some_and(|peer| peer.session.id == id);
-        let peer = if first { &self.pending } else { &self.active }.as_ref()?;
+        let peer = if is_pending {
+            &self.pending
+        } else {
+            &self.active
+        }
+        .as_ref()?;
         if peer.session.id != id
             || counter < peer.received
             || !peer.session.open(&self.aes, counter, payload, DATA_HEADER)
@@ -114,42 +141,59 @@ impl<A: Aes128> Dongle<A> {
             return None;
         }
 
-        let mut received = None;
+        let mut handled = Handled::default();
         // The same counter means that the keyboard didn't get our reply.
         if counter > peer.received {
-            if !room {
-                return None;
-            }
             let content = &payload[DATA_HEADER..];
-            let mut report = [0; Report::LEN];
-            report.copy_from_slice(&content[..Report::LEN]);
-            let mut battery = [0; Battery::LEN];
-            battery.copy_from_slice(&content[Report::LEN..][..Battery::LEN]);
-            received = Report::from_bytes(report).map(|report| Received {
-                report,
-                battery: Battery::from_bytes(battery),
-                first,
-            });
+            match kind {
+                DATA if !room => return None,
+                DATA => {
+                    let mut report = [0; Report::LEN];
+                    report.copy_from_slice(&content[..Report::LEN]);
+                    let mut battery = [0; Battery::LEN];
+                    battery.copy_from_slice(&content[Report::LEN..][..Battery::LEN]);
+                    handled.received = Report::from_bytes(report).map(|report| Received {
+                        report,
+                        battery: Battery::from_bytes(battery),
+                        first: !peer.has_reported,
+                    });
+                }
+                ANSWER => handled.answer = Some(Message::from_bytes(content)),
+                _ => {}
+            }
         }
-        if first {
+        if is_pending {
             self.active = self.pending.take();
         }
 
         let peer = self.active.as_mut()?;
         peer.received = counter;
         peer.sent += 1;
-        let mut reply = Frame::with_len(ACK_LEN);
-        let ack = reply.payload_mut();
-        ack[0] = ACK;
-        ack[1] = id;
-        ack[2..DATA_HEADER].copy_from_slice(&counter.to_le_bytes());
-        ack[DATA_HEADER..ACK_HEADER].copy_from_slice(&peer.sent.to_le_bytes());
-        ack[ACK_HEADER..][..Status::LEN].copy_from_slice(&status.to_bytes());
-        peer.session.seal(&self.aes, peer.sent, ack, ACK_HEADER);
-        Some(Handled {
-            reply: Some(reply),
-            received,
-        })
+        peer.has_reported |= kind == DATA;
+        // The question may have just been answered.
+        let question = question
+            .filter(|question| handled.answer.is_none_or(|answer| answer.id != question.id));
+        let (kind, len) = match question {
+            Some(_) if kind == POLL => (QUESTION, QUESTION_LEN),
+            _ => (ACK, ACK_LEN),
+        };
+        let mut reply = Frame::with_len(len);
+        let payload = reply.payload_mut();
+        payload[0] = kind;
+        payload[1] = id;
+        payload[2..DATA_HEADER].copy_from_slice(&counter.to_le_bytes());
+        payload[DATA_HEADER..ACK_HEADER].copy_from_slice(&peer.sent.to_le_bytes());
+        payload[ACK_HEADER..][..Status::LEN].copy_from_slice(&status.to_bytes());
+        let content = &mut payload[ACK_HEADER + Status::LEN..];
+        match question {
+            Some(question) if kind == QUESTION => {
+                content[..Message::LEN].copy_from_slice(&question.to_bytes());
+            }
+            _ => content[0] = u8::from(question.is_some()),
+        }
+        peer.session.seal(&self.aes, peer.sent, payload, ACK_HEADER);
+        handled.reply = Some(reply);
+        Some(handled)
     }
 
     /// A nonce that was never used before and can't be predicted.

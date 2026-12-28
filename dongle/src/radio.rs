@@ -3,7 +3,7 @@
 //! Everything happens in interrupts, because the keyboard waits for a reply only for a few
 //! hundred microseconds.
 
-use core::cell::UnsafeCell;
+use core::cell::{RefCell, UnsafeCell};
 use core::mem;
 use core::sync::atomic::{compiler_fence, AtomicU8, Ordering};
 
@@ -12,10 +12,14 @@ use embassy_nrf::pac::timer::{regs, vals};
 use embassy_nrf::peripherals::{RADIO, TIMER3};
 use embassy_nrf::{interrupt, pac, Peri};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::channel::Channel;
+use embassy_sync::signal::Signal;
+use embassy_time::Instant;
 use totem_link::dongle::Received;
 use totem_link::frame::{Frame, Status};
 use totem_link::hop::{Position, CHANNELS, DWELL_US};
+use totem_link::vial::Questions;
 use totem_link::{radio, Address, Aes128, Dongle, Key};
 
 /// New reports from the keyboard.
@@ -23,6 +27,20 @@ pub static REPORTS: Channel<CriticalSectionRawMutex, Received, 32> = Channel::ne
 
 /// Lock LEDs of the computer, the keyboard gets them with every reply.
 pub static LEDS: AtomicU8 = AtomicU8::new(0);
+
+/// The last question of Vial.
+static QUESTIONS: CriticalSectionMutex<RefCell<Questions>> =
+    CriticalSectionMutex::new(RefCell::new(Questions::new(0)));
+
+/// Answers of the keyboard, but only those that Vial is waiting for.
+pub static ANSWER: Signal<CriticalSectionRawMutex, [u8; 32]> = Signal::new();
+
+/// Vial asks the keyboard. Returns the answer if it is already here, otherwise it comes
+/// through [`ANSWER`].
+pub fn ask(question: [u8; 32]) -> Option<[u8; 32]> {
+    let now_us = Instant::now().as_micros();
+    QUESTIONS.lock(|questions| questions.borrow_mut().ask(question, now_us))
+}
 
 struct Shared(UnsafeCell<Option<Receiver>>);
 
@@ -36,7 +54,10 @@ pub fn start(
     _timer: Peri<'static, TIMER3>,
     key: Key,
     seed: [u8; 16],
+    first_question: u32,
 ) {
+    QUESTIONS.lock(|questions| questions.replace(Questions::new(first_question)));
+
     // Without the cache, code runs from the flash at a fraction of the speed.
     pac::NVMC.icachecnf().write(|w| w.set_cacheen(true));
 
@@ -109,7 +130,11 @@ impl Receiver {
                 leds: LEDS.load(Ordering::Relaxed),
                 position,
             };
-            let handled = self.link.handle(&self.frame, status, !REPORTS.is_full());
+            let now_us = Instant::now().as_micros();
+            let question = QUESTIONS.lock(|questions| questions.borrow().waiting(now_us));
+            let handled = self
+                .link
+                .handle(&self.frame, status, !REPORTS.is_full(), question);
             if let Some(reply) = handled.reply {
                 self.reply = reply;
                 self.is_replying = true;
@@ -119,6 +144,13 @@ impl Receiver {
             if let Some(received) = handled.received {
                 // There is room, it was checked above and nobody else sends.
                 let _ = REPORTS.try_send(received);
+            }
+            if let Some(answer) = handled.answer {
+                let answer =
+                    QUESTIONS.lock(|questions| questions.borrow_mut().answer(&answer, now_us));
+                if let Some(answer) = answer {
+                    ANSWER.signal(answer);
+                }
             }
         }
         if !self.is_replying {
