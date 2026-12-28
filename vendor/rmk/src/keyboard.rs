@@ -1835,6 +1835,11 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                     // User11:
                     BLE_PROFILE_CHANNEL.send(BleProfileAction::ToggleConnection).await;
                 }
+                // User13: Use the dongle
+                #[cfg(feature = "dongle")]
+                if id == NUM_BLE_PROFILE as u8 + 5 {
+                    BLE_PROFILE_CHANNEL.send(BleProfileAction::SelectDongle).await;
+                }
             }
         }
     }

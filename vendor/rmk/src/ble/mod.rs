@@ -32,7 +32,7 @@ use {
 };
 #[cfg(feature = "storage")]
 use {
-    crate::storage::{Storage, StorageData, StorageKeys},
+    crate::storage::{Storage, StorageData, StorageKeys, get_connection_type_key},
     crate::{read_storage, state::CONNECTION_TYPE},
     embedded_storage_async::nor_flash::NorFlash as AsyncNorFlash,
 };
@@ -44,6 +44,8 @@ use crate::ble::led::BleLedReader;
 use crate::ble::profile::{ProfileInfo, ProfileManager, UPDATED_CCCD_TABLE, UPDATED_PROFILE};
 use crate::channel::{KEYBOARD_REPORT_CHANNEL, LED_SIGNAL};
 use crate::config::RmkConfig;
+#[cfg(feature = "dongle")]
+use crate::dongle::{DONGLE_CHANNEL, DongleCommand, DongleWriter};
 use crate::hid::{DummyWriter, RunnableHidWriter};
 #[cfg(feature = "split")]
 use crate::split::ble::central::CENTRAL_SLEEP;
@@ -150,9 +152,12 @@ pub(crate) async fn run_ble<
     #[cfg(feature = "storage")]
     {
         let mut buf: [u8; 16] = [0; 16];
-        if let Ok(Some(StorageData::ConnectionType(conn_type))) =
-            read_storage!(storage, &(StorageKeys::ConnectionType as u32), buf)
-        {
+        let mut saved = read_storage!(storage, &get_connection_type_key(), buf);
+        if cfg!(feature = "dongle") && !matches!(saved, Ok(Some(_))) {
+            // It may have been saved before the dongle was supported
+            saved = read_storage!(storage, &(StorageKeys::ConnectionType as u32), buf);
+        }
+        if let Ok(Some(StorageData::ConnectionType(conn_type))) = saved {
             CONNECTION_TYPE.store(conn_type, Ordering::SeqCst);
         } else {
             // If no saved connection type, return default value
@@ -399,6 +404,28 @@ pub(crate) async fn run_ble<
                             }
                             _ => {}
                         }
+                    }
+                    #[cfg(feature = "dongle")]
+                    ConnectionType::Dongle => {
+                        info!("Dongle mode, not advertising");
+                        #[cfg(feature = "controller")]
+                        send_controller_event(&mut controller_pub, ControllerEvent::BleState(0, BleState::None));
+                        let dongle_fut = run_keyboard(
+                            #[cfg(feature = "storage")]
+                            storage,
+                            #[cfg(feature = "host")]
+                            keymap,
+                            #[cfg(feature = "host")]
+                            UsbHostReaderWriter::new(&mut host_reader_writer),
+                            #[cfg(feature = "vial")]
+                            rmk_config.vial_config,
+                            core::future::pending::<()>(), // Run until another connection is selected
+                            BleLedReader {},
+                            DongleWriter {},
+                        );
+                        select(dongle_fut, profile_manager.update_profile()).await;
+                        DONGLE_CHANNEL.send(DongleCommand::Stop).await;
+                        continue;
                     }
                 }
             }

@@ -192,6 +192,18 @@ pub(crate) fn get_morse_key(idx: u8) -> u32 {
     0x7000 + idx as u32
 }
 
+/// Get the key to retrieve the connection type from the storage.
+///
+/// Firmware without the dongle feature panics if it finds the type of the dongle,
+/// so the feature has its own key and such firmware can still be flashed.
+pub(crate) fn get_connection_type_key() -> u32 {
+    if cfg!(feature = "dongle") {
+        0x8000
+    } else {
+        StorageKeys::ConnectionType as u32
+    }
+}
+
 /// Convert postcard::Error to SerializationError
 pub(crate) fn postcard_error_to_serialization_error(e: postcard::Error) -> SerializationError {
     match e {
@@ -651,7 +663,7 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
                         self.storage_range.clone(),
                         &mut storage_cache,
                         &mut self.buffer,
-                        &(StorageKeys::ConnectionType as u32),
+                        &get_connection_type_key(),
                         &StorageData::ConnectionType(ty),
                     )
                     .await
