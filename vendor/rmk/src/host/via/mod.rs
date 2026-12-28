@@ -15,6 +15,7 @@ use crate::hid::{HidError, HidReaderTrait, HidWriterTrait};
 #[cfg(feature = "storage")]
 use crate::host::storage::{KeymapData, KeymapKey};
 use crate::host::via::keycode_convert::{from_via_keycode, to_via_keycode};
+use crate::input_device::battery::battery_levels;
 use crate::keymap::KeyMap;
 use crate::state::ConnectionState;
 use crate::{CONNECTION_STATE, MACRO_SPACE_SIZE, boot};
@@ -25,6 +26,10 @@ pub(crate) mod keycode_convert;
 mod vial;
 #[cfg(feature = "vial_lock")]
 mod vial_lock;
+
+/// Channel and ID of a custom value with the battery levels of the central and of the
+/// peripheral in percent, 255 if they are unknown. `tray/TotemTray.cs` asks for it.
+const BATTERY_LEVELS: [u8; 2] = [0, 1];
 
 pub(crate) struct VialService<
     'a,
@@ -212,8 +217,13 @@ impl<
                 warn!("Custom set value -- not supported")
             }
             ViaCommand::CustomGetValue => {
-                // backlight/rgblight/rgb matrix/led matrix/audio settings here
-                warn!("Custom get value -- not supported")
+                if report.output_data[1..3] == BATTERY_LEVELS {
+                    let levels = battery_levels().map(|level| level.unwrap_or(u8::MAX));
+                    report.input_data[3..5].copy_from_slice(&levels);
+                } else {
+                    // backlight/rgblight/rgb matrix/led matrix/audio settings here
+                    warn!("Custom get value -- not supported")
+                }
             }
             ViaCommand::CustomSave => {
                 // backlight/rgblight/rgb matrix/led matrix/audio settings here
