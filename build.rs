@@ -5,9 +5,13 @@ use xz2::read::XzEncoder;
 const VIAL_KEYBOARD_ID: [u8; 8] = [0xB9, 0xBC, 0x09, 0xB2, 0x9D, 0x37, 0x4C, 0xEA];
 
 fn main() {
-    for path in ["memory.x", "vial.json", "keyboard.toml"] {
+    for path in ["memory.x", "vial.json", "keyboard.toml", "dongle.key"] {
         println!("cargo:rerun-if-changed={path}");
     }
+    assert!(
+        Path::new("dongle.key").exists(),
+        "dongle.key is missing, `cargo make dongle-key` creates it"
+    );
 
     let out_dir = env::var_os("OUT_DIR").expect("OUT_DIR is not set");
     let out_dir = Path::new(&out_dir);

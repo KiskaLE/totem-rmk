@@ -31,6 +31,7 @@ embassy-nrf = { version = "0.8", features = [
     "nfc-pins-as-gpio",
     "time",
 ] }
+embassy-sync = "0.7"
 embassy-time = { version = "0.5", features = ["tick-hz-32_768", "defmt", "defmt-timestamp-uptime"] }
 nrf-mpsl = { git = "https://github.com/alexmoon/nrf-sdc", rev = "11d5c3c", features = [
     "defmt",
@@ -51,8 +52,10 @@ rmk = { version = "0.8", features = [
     "split",
     "async_matrix",
     "adafruit_bl",
+    "dongle",
 ] }
 static_cell = "2"
+totem-link = { path = "link", features = ["radio"] }
 
 [build-dependencies]
 const-gen = "1.6"

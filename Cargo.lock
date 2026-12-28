@@ -2287,6 +2287,7 @@ dependencies = [
  "defmt-rtt",
  "embassy-executor",
  "embassy-nrf",
+ "embassy-sync",
  "embassy-time",
  "json",
  "nrf-mpsl",
@@ -2296,6 +2297,7 @@ dependencies = [
  "rand_core 0.6.4",
  "rmk",
  "static_cell",
+ "totem-link",
  "xz2",
 ]
 

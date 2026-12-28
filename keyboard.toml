@@ -57,7 +57,7 @@ No            PrintScreen   Insert        Delete        No            No        
 [[layer]]
 name = "adjust"
 keys = """
-No            No            No            No            No             No            F7            F8            F9            F12
+User0         User1         User2         User8         User6          No            F7            F8            F9            F12
 No            DF(0)         No            No            No             No            F4            F5            F6            F11
 No            No            DF(1)         No            No            No             No            F1            F2            F3            F10           F13
                             _             _             _              _              _             _
