@@ -1,0 +1,25 @@
+[package]
+name = "totem-dongle"
+version = "0.1.0"
+description = "Firmware of the USB dongle for the Totem keyboard"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "dongle"
+path = "src/main.rs"
+
+[dependencies]
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread"] }
+embassy-futures = "0.1"
+embassy-nrf = { version = "0.8", features = ["nrf52840", "time-driver-rtc1", "unstable-pac"] }
+embassy-sync = "0.7"
+embassy-time = { version = "0.5", features = ["tick-hz-32_768"] }
+# One handler for each HID interface and one for the state of the bus.
+embassy-usb = { version = "0.5", features = ["max-handler-count-5"] }
+static_cell = "2"
+totem-link = { path = "../link", features = ["radio"] }
+usbd-hid = "0.9"

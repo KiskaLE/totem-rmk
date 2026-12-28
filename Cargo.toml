@@ -1,3 +1,7 @@
+[workspace]
+members = ["dongle", "link"]
+exclude = ["vendor"]
+
 [package]
 name = "totem"
 version = "0.1.0"
@@ -82,3 +86,10 @@ debug = true            # no overhead for bare-metal
 opt-level = "z"         # optimize for binary size
 overflow-checks = false
 lto = "fat"
+
+# The dongle has to reply to the keyboard within a few hundred microseconds.
+[profile.release.package.totem-dongle]
+opt-level = 3
+
+[profile.release.package.totem-link]
+opt-level = 3

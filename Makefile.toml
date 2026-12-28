@@ -1,10 +1,30 @@
+[config]
+# Run the tasks once for the whole project, not in each member of the workspace.
+default_to_workspace = false
+
 [tasks.flip-link]
 install_crate = { crate_name = "flip-link", binary = "flip-link", test_arg = ["-h"] }
+
+# Creates the secret shared by the keyboard and its dongles, unless there already is one.
+[tasks.dongle-key]
+condition = { files_not_exist = ["${CARGO_MAKE_WORKING_DIRECTORY}/dongle.key"] }
+command = "cargo"
+args = [
+    "run",
+    "--package",
+    "totem-link",
+    "--example",
+    "new-key",
+    "--target",
+    "${CARGO_MAKE_RUST_TARGET_TRIPLE}",
+    "--",
+    "dongle.key",
+]
 
 [tasks.build]
 command = "cargo"
 args = ["build", "--release"]
-dependencies = ["flip-link"]
+dependencies = ["flip-link", "dongle-key"]
 
 [tasks.objcopy-central]
 install_crate = { crate_name = "cargo-binutils", binary = "cargo", test_arg = [
@@ -42,6 +62,24 @@ args = [
 ]
 dependencies = ["build"]
 
+[tasks.objcopy-dongle]
+install_crate = { crate_name = "cargo-binutils", binary = "cargo", test_arg = [
+    "objcopy",
+    "--help",
+] }
+command = "cargo"
+args = [
+    "objcopy",
+    "--release",
+    "--package",
+    "totem-dongle",
+    "--",
+    "-O",
+    "ihex",
+    "totem-dongle.hex",
+]
+dependencies = ["flip-link", "dongle-key"]
+
 [tasks.uf2-central]
 install_crate = { crate_name = "cargo-hex-to-uf2", binary = "cargo", test_arg = [
     "hex-to-uf2",
@@ -76,5 +114,33 @@ args = [
 ]
 dependencies = ["objcopy-peripheral"]
 
+[tasks.uf2-dongle]
+install_crate = { crate_name = "cargo-hex-to-uf2", binary = "cargo", test_arg = [
+    "hex-to-uf2",
+    "--help",
+] }
+command = "cargo"
+args = [
+    "hex-to-uf2",
+    "--input-path",
+    "totem-dongle.hex",
+    "--output-path",
+    "totem-dongle.uf2",
+    "--family",
+    "nrf52840",
+]
+dependencies = ["objcopy-dongle"]
+
 [tasks.uf2]
-dependencies = ["uf2-central", "uf2-peripheral"]
+dependencies = ["uf2-central", "uf2-peripheral", "uf2-dongle"]
+
+# Runs on the computer, no hardware is needed.
+[tasks.test]
+command = "cargo"
+args = [
+    "test",
+    "--package",
+    "totem-link",
+    "--target",
+    "${CARGO_MAKE_RUST_TARGET_TRIPLE}",
+]

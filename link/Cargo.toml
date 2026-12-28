@@ -1,0 +1,21 @@
+[package]
+name = "totem-link"
+version = "0.1.0"
+description = "2.4 GHz link between the Totem keyboard and its USB dongle"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+# RADIO register setup shared by the keyboard and the dongle.
+radio = ["dep:embassy-nrf"]
+
+[dependencies]
+ccm = { version = "0.5", default-features = false }
+cipher = { version = "0.4", default-features = false }
+cmac = { version = "0.7", default-features = false }
+embassy-nrf = { version = "0.8", features = ["nrf52840", "unstable-pac"], optional = true }
+
+[dev-dependencies]
+aes = "0.8"
+getrandom = "0.2"
