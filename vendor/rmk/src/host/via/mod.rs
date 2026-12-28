@@ -2,7 +2,7 @@ use core::cell::RefCell;
 
 use byteorder::{BigEndian, ByteOrder, LittleEndian};
 use embassy_time::{Instant, Timer};
-use embassy_usb::class::hid::HidReaderWriter;
+use embassy_usb::class::hid::{HidReaderWriter, ReadError};
 use embassy_usb::driver::Driver;
 use rmk_types::protocol::vial::{VIA_FIRMWARE_VERSION, VIA_PROTOCOL_VERSION, ViaCommand, ViaKeyboardInfo};
 use ssmarshal::serialize;
@@ -425,11 +425,15 @@ impl<'d, D: Driver<'d>> HidReaderTrait for UsbVialReaderWriter<'_, 'd, D> {
             input_data: [0; 32],
             output_data: [0; 32],
         };
-        self.vial_reader_writer
-            .read(&mut read_report.output_data)
-            .await
-            .map_err(HidError::UsbReadError)?;
-
-        Ok(read_report)
+        loop {
+            // It can't be read until the computer configures the keyboard. After an error, the
+            // service would ignore the computer for 10 seconds and then answer old questions.
+            self.vial_reader_writer.ready().await;
+            match self.vial_reader_writer.read(&mut read_report.output_data).await {
+                Ok(_) => return Ok(read_report),
+                Err(ReadError::Disabled) => {}
+                Err(e) => return Err(HidError::UsbReadError(e)),
+            }
+        }
     }
 }
