@@ -11,7 +11,7 @@ use embassy_nrf::pac::timer::regs;
 use embassy_nrf::pac::TIMER0;
 use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::{Instant, Timer};
-use nrf_sdc::mpsl::{raw, MultiprotocolServiceLayer, RetVal};
+use nrf_sdc::mpsl::{raw, Hfclk, MultiprotocolServiceLayer, RetVal};
 use rand_chacha::ChaCha12Rng;
 use rand_core::RngCore;
 use totem_link::keyboard::Radio;
@@ -20,18 +20,27 @@ use totem_link::{radio, Address};
 
 type Action = raw::mpsl_timeslot_signal_return_param_t;
 
-static REQUEST: raw::mpsl_timeslot_request_t = raw::mpsl_timeslot_request_t {
-    request_type: raw::MPSL_TIMESLOT_REQ_TYPE_EARLIEST as u8,
-    params: raw::mpsl_timeslot_request_t__bindgen_ty_1 {
-        earliest: raw::mpsl_timeslot_request_earliest_t {
-            hfclk: raw::MPSL_TIMESLOT_HFCLK_CFG_XTAL_GUARANTEED as u8,
-            // Slots with the normal priority give way even to the search for the other half.
-            priority: raw::MPSL_TIMESLOT_PRIORITY_HIGH as u8,
-            length_us: SLOT_US,
-            timeout_us: 20_000,
+/// The radio needs the crystal oscillator, so MPSL starts it before the slot.
+static REQUEST: raw::mpsl_timeslot_request_t =
+    request(raw::MPSL_TIMESLOT_HFCLK_CFG_XTAL_GUARANTEED);
+/// Saves more than a millisecond, but the oscillator already has to be running.
+static FAST_REQUEST: raw::mpsl_timeslot_request_t =
+    request(raw::MPSL_TIMESLOT_HFCLK_CFG_NO_GUARANTEE);
+
+const fn request(hfclk: u32) -> raw::mpsl_timeslot_request_t {
+    raw::mpsl_timeslot_request_t {
+        request_type: raw::MPSL_TIMESLOT_REQ_TYPE_EARLIEST as u8,
+        params: raw::mpsl_timeslot_request_t__bindgen_ty_1 {
+            earliest: raw::mpsl_timeslot_request_earliest_t {
+                hfclk: hfclk as u8,
+                // Slots with the normal priority give way even to the search for the other half.
+                priority: raw::MPSL_TIMESLOT_PRIORITY_HIGH as u8,
+                length_us: SLOT_US,
+                timeout_us: 20_000,
+            },
         },
-    },
-};
+    }
+}
 
 /// Shared with the signal handler.
 struct Shared<T>(UnsafeCell<T>);
@@ -60,6 +69,9 @@ const REQUESTED: u8 = 2;
 const ENDED: u8 = 3;
 
 pub struct Slots {
+    mpsl: &'static MultiprotocolServiceLayer<'static>,
+    /// Keeps the crystal oscillator running.
+    crystal: Option<Hfclk>,
     session: u8,
     address: Address,
     random: ChaCha12Rng,
@@ -68,7 +80,7 @@ pub struct Slots {
 impl Slots {
     /// Panics if it is called again.
     pub fn new(
-        _mpsl: &'static MultiprotocolServiceLayer<'static>,
+        mpsl: &'static MultiprotocolServiceLayer<'static>,
         address: Address,
         random: ChaCha12Rng,
     ) -> Self {
@@ -77,10 +89,26 @@ impl Slots {
         let status = unsafe { raw::mpsl_timeslot_session_open(Some(on_signal), &mut session) };
         defmt::unwrap!(RetVal::from(status).to_result(), "no free timeslot session");
         Self {
+            mpsl,
+            crystal: None,
             session,
             address,
             random,
         }
+    }
+
+    /// Stops the crystal oscillator, which saves power but delays the next slot.
+    pub async fn rest(&mut self) {
+        // A running slot still needs it.
+        self.wait().await;
+        self.crystal = None;
+    }
+
+    fn is_crystal_running(&self) -> bool {
+        let mut is_running = 0;
+        // SAFETY: MPSL is running.
+        let status = unsafe { raw::mpsl_clock_hfclk_is_running(&mut is_running) };
+        RetVal::from(status).to_result().is_ok() && is_running != 0
     }
 
     /// Waits until `SLOT` belongs to the task.
@@ -104,12 +132,22 @@ impl Radio for Slots {
     async fn run(&mut self, exchange: Exchange) -> Option<Exchange> {
         // The previous slot can still be running if nobody waited for its end.
         self.wait().await;
+        let request = if self.crystal.is_some() && self.is_crystal_running() {
+            &FAST_REQUEST
+        } else {
+            &REQUEST
+        };
+        if self.crystal.is_none() {
+            // There may be more to send soon.
+            self.crystal = self.mpsl.request_hfclk().await.ok();
+        }
+
         // SAFETY: `SLOT` belongs to the task and there is just one, because of `&mut self`.
         unsafe { *SLOT.0.get() = Some(Slot::new(self.address, exchange)) };
         PHASE.store(REQUESTED, Ordering::Release);
 
         // SAFETY: the session is open and the request is static.
-        let status = unsafe { raw::mpsl_timeslot_request(self.session, &REQUEST) };
+        let status = unsafe { raw::mpsl_timeslot_request(self.session, request) };
         if RetVal::from(status).to_result().is_err() {
             PHASE.store(NO_SLOT, Ordering::Release);
         }

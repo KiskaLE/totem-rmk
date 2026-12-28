@@ -24,6 +24,9 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 /// The same if there is no dongle.
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
+/// How long to stay ready for the next report.
+const REST_DELAY: Duration = Duration::from_secs(2);
+
 pub struct DongleLink<F> {
     setup: Option<F>,
     keyboard: Keyboard<HardwareAes>,
@@ -84,8 +87,12 @@ where
     }
 
     /// Returns nothing if it is time to repeat what is held down.
-    async fn next_command(&self) -> Option<DongleCommand> {
+    async fn next_command(&mut self) -> Option<DongleCommand> {
         if self.held.is_empty() {
+            if let Ok(command) = with_timeout(REST_DELAY, DONGLE_CHANNEL.receive()).await {
+                return Some(command);
+            }
+            self.slots.rest().await;
             return Some(DONGLE_CHANNEL.receive().await);
         }
         let interval = if self.keyboard.is_connected() {
