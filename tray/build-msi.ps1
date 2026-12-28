@@ -112,15 +112,21 @@ Add-Table 'RemoveFile' "FileKey $id", "Component_ $id", "FileName $text LOCALIZA
 
 Add-Table 'Icon' "Name $id", 'Data OBJECT NOT NULL' 1 @(, ('TotemTray.ico', $icon))
 Add-Table 'Binary' "Name $id", 'Data OBJECT NOT NULL' 1 @(, ('TotemTray', $program))
-$fromBinary = 2; $installed = 18; $ignoreResult = 64; $dontWait = 128
+# None of them refers to the installed file. If Windows Installer believed that the file isn't there,
+# it would fail with the error 2753 and even uninstalling wouldn't work.
+$fromBinary = 2; $fromFolder = 34; $setProperty = 51; $ignoreResult = 64; $dontWait = 128
 Add-Table 'CustomAction' "Action $id", 'Type SHORT NOT NULL', 'Source CHAR(72)', "Target $text" 1 @(
+    ('Repair', $setProperty, 'REINSTALL', 'ALL'),
     ('QuitRunning', ($fromBinary + $ignoreResult), 'TotemTray', '/quit'),
-    ('CleanUp', ($installed + $ignoreResult), 'TotemTray.exe', '/uninstall'),
-    ('Start', ($installed + $ignoreResult + $dontWait), 'TotemTray.exe', $null)
+    ('CleanUp', ($fromBinary + $ignoreResult), 'TotemTray', '/uninstall "[INSTALLDIR]totem-tray.exe"'),
+    ('Start', ($fromFolder + $ignoreResult + $dontWait), 'INSTALLDIR', '"[INSTALLDIR]totem-tray.exe"')
 )
+# Without this, opening the same installer again wouldn't bring missing files back.
+$repair = 'Repair', 'Installed AND NOT REINSTALL AND NOT REMOVE', 10
 
 $sequence = "Action $id", "Condition $text", 'Sequence SHORT'
 Add-Table 'InstallUISequence' $sequence 1 @(
+    $repair,
     ('FindRelatedProducts', $null, 25),
     ('CostInitialize', $null, 800),
     ('FileCost', $null, 900),
@@ -128,6 +134,7 @@ Add-Table 'InstallUISequence' $sequence 1 @(
     ('ExecuteAction', $null, 1300)
 )
 Add-Table 'InstallExecuteSequence' $sequence 1 @(
+    $repair,
     ('FindRelatedProducts', $null, 25),
     ('CostInitialize', $null, 800),
     ('FileCost', $null, 900),

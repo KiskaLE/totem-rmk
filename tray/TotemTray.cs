@@ -41,9 +41,11 @@ namespace TotemTray
                 else if (arguments.Contains("/uninstall"))
                 {
                     QuitRunning(quit);
-                    if (Tray.IsStartedWithWindows())
+                    // This is only a temporary copy, the argument tells where the installed program is.
+                    string program = arguments.Last();
+                    if (Tray.IsStartedWithWindows(program))
                     {
-                        Tray.ToggleAutostart();
+                        Tray.ToggleAutostart(program);
                     }
                 }
                 else if (isFirst)
@@ -92,10 +94,10 @@ namespace TotemTray
 
         public Tray(WaitHandle quit)
         {
-            autostart.Click += delegate { ToggleAutostart(); };
+            autostart.Click += delegate { ToggleAutostart(Application.ExecutablePath); };
             var exit = new MenuItem("Exit", delegate { ExitThread(); });
             icon.ContextMenu = new ContextMenu(new[] { status, new MenuItem("-"), autostart, exit });
-            icon.ContextMenu.Popup += delegate { autostart.Checked = IsStartedWithWindows(); };
+            icon.ContextMenu.Popup += delegate { autostart.Checked = IsStartedWithWindows(Application.ExecutablePath); };
 
             timer.Tick += delegate { Update(); };
             timer.Interval = 5000;
@@ -152,28 +154,28 @@ namespace TotemTray
             }
         }
 
-        static string Command
+        static string Command(string program)
         {
-            get { return "\"" + Application.ExecutablePath + "\""; }
+            return "\"" + program + "\"";
         }
 
-        public static bool IsStartedWithWindows()
+        public static bool IsStartedWithWindows(string program)
         {
             var command = Registry.GetValue(@"HKEY_CURRENT_USER\" + RunKey, Name, null) as string;
-            return string.Equals(command, Command, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(command, Command(program), StringComparison.OrdinalIgnoreCase);
         }
 
-        public static void ToggleAutostart()
+        public static void ToggleAutostart(string program)
         {
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
             {
-                if (IsStartedWithWindows())
+                if (IsStartedWithWindows(program))
                 {
                     key.DeleteValue(Name);
                 }
                 else
                 {
-                    key.SetValue(Name, Command);
+                    key.SetValue(Name, Command(program));
                 }
             }
         }
