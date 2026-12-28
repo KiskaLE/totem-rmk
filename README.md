@@ -31,11 +31,19 @@ These keys select the connection, and the keyboard remembers it:
 
 By default, they are in the first row of the `adjust` layer. A keymap saved in the keyboard survives flashing, so if you have already used the keyboard, add them in Vial.
 
-The red LED of the dongle is on until the first key press arrives. The battery level and Vial aren't available through the dongle.
+The red LED of the dongle is on until the first key press arrives. Vial doesn't work through the dongle, use Bluetooth or a USB cable for it.
 
 The first build creates `dongle.key`, the secret that protects the link. Keep it, because the keyboard and its dongles have to be built with the same key. The images of the central half and the dongle contain it too, so don't publish them.
 
 `cargo make test` tests the link on the computer, including interference and restarts of the dongle.
+
+## Battery in the Windows tray
+
+`totem-tray.exe` shows the battery of both halves in the notification area, over Bluetooth, over a USB cable and with the dongle. The left battery in the icon belongs to the left half. A battery turns red at 20 % and gray if its level is unknown. Point at the icon to see the numbers.
+
+To build it, double-click `tray/build.cmd`. It uses the compiler that is a part of Windows, so there is nothing to install. Windows hides new icons behind the arrow. Drag the icon to the taskbar to see it all the time, and turn on *Start with Windows* in its menu.
+
+The keyboard sends the levels to the dongle with every key press, so a dongle that has just been plugged in learns them from the first one. Over Bluetooth and the cable, the program asks the keyboard every five minutes, but not while Vial is open.
 
 ## Quick tap
 

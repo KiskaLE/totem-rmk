@@ -5,6 +5,7 @@ target
 
 *.bin
 *.elf
+*.exe
 *.hex
 *.uf2
 
