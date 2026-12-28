@@ -45,11 +45,25 @@ The first build creates `dongle.key`, the secret that protects the link. Keep it
 
 A small program shows the battery of both halves in the notification area, over Bluetooth, over a USB cable and with the dongle. The left battery in the icon belongs to the left half. A battery turns red at 20 % and gray if its level is unknown. Point at the icon to see the numbers.
 
-Double-click `tray/build.cmd` to build its installer `totem-tray.msi`. That needs only what is a part of Windows. The program is installed just for you, so Windows doesn't ask for an administrator, and a new version replaces the old one.
+Run `totem-tray.msi` to install or update the app for your Windows account. You don't need administrator rights.
 
 Windows hides new icons behind the arrow. Drag the icon to the taskbar to see it all the time, and turn on *Start with Windows* in its menu.
 
+Right-click the icon and choose *Low battery alert* to change the default 20% threshold or select *Off*. Windows alerts you when either half reaches or falls below the threshold. That half must recover to at least 5 percentage points above the threshold before it can trigger another alert during the same session.
+
 The keyboard sends the levels to the dongle with every key press, so a dongle that has just been plugged in learns them from the first one. Over Bluetooth and the cable, the program asks the keyboard every five minutes, but not while Vial is open.
+
+### Build the MSI installer
+
+On 64-bit Windows, open PowerShell in the repository root and run
+
+```powershell
+.\tray\build.cmd
+```
+
+You can also double-click `tray\build.cmd` in File Explorer. The script uses the .NET Framework 4 C# compiler, Windows PowerShell, MakeCab and Windows Installer included with Windows. You don't need Visual Studio or Rust.
+
+The script compiles the app to `target\tray\totem-tray.exe` and writes **`totem-tray.msi`** to the repository root. On success, it prints the installer's full path and version.
 
 ## Quick tap
 

@@ -20,7 +20,7 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyTitle("Totem Battery")]
 [assembly: AssemblyProduct("Totem Battery")]
 // The installer has the same version.
-[assembly: AssemblyVersion("1.0.0")]
+[assembly: AssemblyVersion("1.1.0")]
 
 namespace TotemTray
 {
@@ -90,19 +90,42 @@ namespace TotemTray
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly MenuItem status = new MenuItem { Enabled = false };
         readonly MenuItem autostart = new MenuItem("Start with Windows");
+        const string Settings = @"HKEY_CURRENT_USER\Software\TotemTray";
+        readonly LowBatteryAlert alert = new LowBatteryAlert();
         string shown;
 
         public Tray(WaitHandle quit)
         {
             autostart.Click += delegate { ToggleAutostart(Application.ExecutablePath); };
             var exit = new MenuItem("Exit", delegate { ExitThread(); });
-            icon.ContextMenu = new ContextMenu(new[] { status, new MenuItem("-"), autostart, exit });
+            icon.ContextMenu = new ContextMenu(new[] { status, new MenuItem("-"), AlertMenu(), autostart, exit });
             icon.ContextMenu.Popup += delegate { autostart.Checked = IsStartedWithWindows(Application.ExecutablePath); };
 
             timer.Tick += delegate { Update(); };
             timer.Interval = 5000;
             Update();
             ExitAfter(quit);
+        }
+
+        MenuItem AlertMenu()
+        {
+            var menu = new MenuItem("Low battery alert");
+            int[] levels = { 0, 5, 10, 15, 20, 25, 30, 40, 50 };
+            int saved = Registry.GetValue(Settings, "AlertPercent", null) as int? ?? 20;
+            alert.Threshold = levels.Contains(saved) ? saved : 20;
+            foreach (int level in levels)
+            {
+                var item = new MenuItem(level == 0 ? "Off" : level + "%") { RadioCheck = true };
+                menu.Popup += delegate { item.Checked = alert.Threshold == level; };
+                item.Click += delegate {
+                    if (level == alert.Threshold) return;
+                    Registry.SetValue(Settings, "AlertPercent", level);
+                    alert.Threshold = level;
+                    shown = null;
+                };
+                menu.MenuItems.Add(item);
+            }
+            return menu;
         }
 
         async void ExitAfter(WaitHandle quit)
@@ -152,6 +175,8 @@ namespace TotemTray
             {
                 DestroyIcon(previous.Handle);
             }
+            if (alert.Check(left, right))
+                icon.ShowBalloonTip(10000, "Totem: Low battery", battery.ToString(), ToolTipIcon.Warning);
         }
 
         static string Command(string program)
@@ -182,6 +207,34 @@ namespace TotemTray
 
         [DllImport("user32.dll")]
         static extern bool DestroyIcon(IntPtr icon);
+    }
+
+    sealed class LowBatteryAlert
+    {
+        int threshold;
+        bool leftLow, rightLow;
+
+        public int Threshold
+        {
+            get { return threshold; }
+            set { threshold = value; leftLow = rightLow = false; }
+        }
+
+        public bool Check(int? left, int? right)
+        {
+            // Always update both halves, even when both cross the threshold together.
+            return CheckHalf(left, ref leftLow) | CheckHalf(right, ref rightLow);
+        }
+
+        bool CheckHalf(int? level, ref bool low)
+        {
+            if (threshold == 0 || !level.HasValue) return false;
+            // Allow small fluctuations near the threshold without repeating alerts.
+            if (level >= threshold + 5) low = false;
+            if (low || level > threshold) return false;
+            low = true;
+            return true;
+        }
     }
 
     static class BatteryIcon
