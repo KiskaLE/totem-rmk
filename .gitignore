@@ -7,6 +7,7 @@ target
 *.elf
 *.exe
 *.hex
+*.msi
 *.uf2
 
 .pi-lens/

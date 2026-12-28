@@ -4,6 +4,7 @@
 // `build.cmd` compiles it with the compiler that is a part of Windows (C# 5).
 
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -16,24 +17,58 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-[assembly: AssemblyTitle("Totem battery")]
+[assembly: AssemblyTitle("Totem Battery")]
+[assembly: AssemblyProduct("Totem Battery")]
+// The installer has the same version.
+[assembly: AssemblyVersion("1.0.0")]
 
 namespace TotemTray
 {
     static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] arguments)
         {
             bool isFirst;
+            using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, "TotemTray.Quit"))
             using (new Mutex(true, "TotemTray", out isFirst))
             {
-                if (isFirst)
+                // The installer uses the arguments, see build-msi.ps1.
+                if (arguments.Contains("/quit"))
+                {
+                    QuitRunning(quit);
+                }
+                else if (arguments.Contains("/uninstall"))
+                {
+                    QuitRunning(quit);
+                    if (Tray.IsStartedWithWindows())
+                    {
+                        Tray.ToggleAutostart();
+                    }
+                }
+                else if (isFirst)
                 {
                     // Otherwise the icon is blurry on displays with scaling.
                     SetProcessDPIAware();
                     SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-                    Application.Run(new Tray());
+                    Application.Run(new Tray(quit));
+                }
+            }
+        }
+
+        /// <summary>Windows can't replace or remove a program that is running.</summary>
+        static void QuitRunning(EventWaitHandle quit)
+        {
+            Process self = Process.GetCurrentProcess();
+            foreach (Process process in Process.GetProcessesByName("totem-tray"))
+            {
+                if (process.Id != self.Id && process.SessionId == self.SessionId)
+                {
+                    quit.Set();
+                    if (!process.WaitForExit(5000))
+                    {
+                        process.Kill();
+                    }
                 }
             }
         }
@@ -55,7 +90,7 @@ namespace TotemTray
         readonly MenuItem autostart = new MenuItem("Start with Windows");
         string shown;
 
-        public Tray()
+        public Tray(WaitHandle quit)
         {
             autostart.Click += delegate { ToggleAutostart(); };
             var exit = new MenuItem("Exit", delegate { ExitThread(); });
@@ -65,6 +100,13 @@ namespace TotemTray
             timer.Tick += delegate { Update(); };
             timer.Interval = 5000;
             Update();
+            ExitAfter(quit);
+        }
+
+        async void ExitAfter(WaitHandle quit)
+        {
+            await Task.Run(() => quit.WaitOne());
+            ExitThread();
         }
 
         protected override void ExitThreadCore()
@@ -115,12 +157,13 @@ namespace TotemTray
             get { return "\"" + Application.ExecutablePath + "\""; }
         }
 
-        static bool IsStartedWithWindows()
+        public static bool IsStartedWithWindows()
         {
-            return Equals(Registry.GetValue(@"HKEY_CURRENT_USER\" + RunKey, Name, null), Command);
+            var command = Registry.GetValue(@"HKEY_CURRENT_USER\" + RunKey, Name, null) as string;
+            return string.Equals(command, Command, StringComparison.OrdinalIgnoreCase);
         }
 
-        static void ToggleAutostart()
+        public static void ToggleAutostart()
         {
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
             {
