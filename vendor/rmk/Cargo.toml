@@ -81,6 +81,7 @@ defmt = [
     "heapless/defmt",
 ]
 dongle = ["_ble"]
+receiver = []
 esp32c3_ble = [
     "_esp_ble",
     "_no_usb",

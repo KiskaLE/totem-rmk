@@ -49,6 +49,10 @@ pub struct Request {
 }
 
 impl Request {
+    pub(crate) fn mark_right(&mut self) {
+        self.frame.mark_right();
+    }
+
     pub(crate) fn new(frame: Frame) -> Self {
         let (window_us, reply_len) = match frame.payload().first() {
             Some(&HELLO) => (WELCOME_WINDOW_US, WELCOME_LEN),
@@ -65,9 +69,9 @@ impl Request {
 
     fn is_answered_by(&self, reply: &Frame) -> bool {
         let (request, reply) = (self.frame.payload(), reply.payload());
-        match (request.first(), reply.first()) {
-            (Some(&HELLO), Some(&WELCOME)) => return reply.len() == WELCOME_LEN,
-            (Some(&POLL), Some(&QUESTION)) if reply.len() == QUESTION_LEN => {}
+        match (request.first().map(|kind| kind & 0x7f), reply.first()) {
+            (Some(HELLO), Some(&WELCOME)) => return reply.len() == WELCOME_LEN,
+            (Some(POLL), Some(&QUESTION)) if reply.len() == QUESTION_LEN => {}
             (_, Some(&ACK)) if reply.len() == ACK_LEN => {}
             _ => return false,
         }

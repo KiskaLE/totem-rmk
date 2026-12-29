@@ -5,7 +5,11 @@
 
 use core::cell::{RefCell, UnsafeCell};
 use core::mem;
-use core::sync::atomic::{compiler_fence, AtomicU8, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU8, Ordering};
+use totem_link::{
+    matrix::{CONTROL, INTERNAL, REQUEST_CONFIG},
+    vial::Message,
+};
 
 use embassy_nrf::interrupt::{InterruptExt, Priority};
 use embassy_nrf::pac::timer::{regs, vals};
@@ -23,7 +27,14 @@ use totem_link::vial::Questions;
 use totem_link::{radio, Address, Aes128, Dongle, Key};
 
 /// New reports from the keyboard.
-pub static REPORTS: Channel<CriticalSectionRawMutex, Received, 32> = Channel::new();
+pub enum Input {
+    Reset,
+    Keys(bool, Received),
+    Config(Message),
+}
+pub static REPORTS: Channel<CriticalSectionRawMutex, Input, 64> = Channel::new();
+pub static CONFIG: AtomicU8 = AtomicU8::new(REQUEST_CONFIG);
+pub static COMMAND: AtomicU32 = AtomicU32::new(0);
 
 /// Lock LEDs of the computer, the keyboard gets them with every reply.
 pub static LEDS: AtomicU8 = AtomicU8::new(0);
@@ -99,7 +110,8 @@ fn on_interrupt() {
 }
 
 struct Receiver {
-    link: Dongle<HardwareAes>,
+    last_left: Option<Instant>,
+    links: [Dongle<HardwareAes>; 2],
     frame: Frame,
     reply: Frame,
     is_replying: bool,
@@ -108,7 +120,9 @@ struct Receiver {
 impl Receiver {
     fn new(key: Key, seed: [u8; 16]) -> Self {
         Self {
-            link: Dongle::new(HardwareAes, key, seed),
+            last_left: None,
+            links: [false, true]
+                .map(|right| Dongle::new(HardwareAes, key.matrix(&HardwareAes, right), seed)),
             frame: Frame::EMPTY,
             reply: Frame::EMPTY,
             is_replying: false,
@@ -126,26 +140,74 @@ impl Receiver {
     fn finish_frame(&mut self) {
         let position = hopping::position();
         if !mem::take(&mut self.is_replying) && radio::is_valid() {
+            let right = self.frame.take_right();
+            // Only the dongle currently in contact with the left may pair
+            // with the right. A second USB receiver must stay silent.
+            if right
+                && self
+                    .last_left
+                    .is_none_or(|last| last.elapsed().as_millis() > 3000)
+            {
+                self.listen();
+                return;
+            }
             let status = Status {
-                leds: LEDS.load(Ordering::Relaxed),
+                leds: (LEDS.load(Ordering::Relaxed) & 31) | CONFIG.load(Ordering::Acquire),
                 position,
             };
             let now_us = Instant::now().as_micros();
-            let question = QUESTIONS.lock(|questions| questions.borrow().waiting(now_us));
-            let handled = self
-                .link
-                .handle(&self.frame, status, !REPORTS.is_full(), question);
+            let command = COMMAND.load(Ordering::Acquire);
+            let question = if right {
+                None
+            } else if command & CONTROL != 0 {
+                Some(Message {
+                    id: command,
+                    data: [0; 32],
+                })
+            } else {
+                QUESTIONS.lock(|questions| questions.borrow().waiting(now_us))
+            };
+            let handled = self.links[right as usize].handle(
+                &self.frame,
+                status,
+                REPORTS.free_capacity() >= 2,
+                question,
+            );
             if let Some(reply) = handled.reply {
                 self.reply = reply;
                 self.is_replying = true;
                 // SAFETY: the receiver is static and it doesn't touch the reply until it is sent.
                 unsafe { radio::send(&self.reply) };
             }
+            if !right && handled.authenticated {
+                self.last_left = Some(Instant::now());
+                if handled.started {
+                    CONFIG.store(REQUEST_CONFIG, Ordering::Release);
+                    COMMAND.store(0, Ordering::Release);
+                    let _ = REPORTS.try_send(Input::Reset);
+                }
+            }
             if let Some(received) = handled.received {
                 // There is room, it was checked above and nobody else sends.
-                let _ = REPORTS.try_send(received);
+                let _ = REPORTS.try_send(Input::Keys(right, received));
             }
-            if let Some(answer) = handled.answer {
+            if let Some(answer) = handled.answer.filter(|_| !right) {
+                if answer.id & INTERNAL != 0 {
+                    if answer.id & CONTROL != 0 {
+                        let _ = COMMAND.compare_exchange(
+                            answer.id,
+                            0,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
+                    } else {
+                        if totem_link::matrix::starts_snapshot(&answer) {
+                            CONFIG.store(REQUEST_CONFIG, Ordering::Release);
+                        }
+                        let _ = REPORTS.try_send(Input::Config(answer));
+                    }
+                    return;
+                }
                 let answer =
                     QUESTIONS.lock(|questions| questions.borrow_mut().answer(&answer, now_us));
                 if let Some(answer) = answer {

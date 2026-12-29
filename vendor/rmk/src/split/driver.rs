@@ -83,6 +83,11 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
         }
 
         let mut last_sync_time = Instant::now();
+        #[cfg(feature = "dongle")]
+        let _ = self
+            .transceiver
+            .write(&SplitMessage::Direct(crate::dongle::DIRECT.load(Ordering::Acquire)))
+            .await;
         let mut subscriber = CONTROLLER_CHANNEL
             .subscriber()
             .expect("Failed to create split message subscriber: MaximumSubscribersReached");
@@ -92,14 +97,14 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
             let elapsed = last_sync_time.elapsed().as_millis();
             let wait_time = if elapsed >= 3000 { 1 } else { 3000 - elapsed };
 
-            // Read the message from peripheral, or sync the connection state every 1000ms.
-            match select3(
-                self.read_event(),
-                subscriber.next_message_pure(),
-                Timer::after_millis(wait_time),
-            )
-            .await
-            {
+            // Send mode changes immediately and refresh the state every three seconds.
+            let sync = async {
+                #[cfg(feature = "dongle")]
+                embassy_futures::select::select(Timer::after_millis(wait_time), crate::dongle::MODE.wait()).await;
+                #[cfg(not(feature = "dongle"))]
+                Timer::after_millis(wait_time).await;
+            };
+            match select3(self.read_event(), subscriber.next_message_pure(), sync).await {
                 Either3::First(event) => match event {
                     Event::Key(key_event) => KEY_EVENT_CHANNEL.send(key_event).await,
                     #[cfg(feature = "_ble")]
@@ -174,6 +179,11 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
                     }
                 }
                 Either3::Third(_) => {
+                    #[cfg(feature = "dongle")]
+                    let _ = self
+                        .transceiver
+                        .write(&SplitMessage::Direct(crate::dongle::DIRECT.load(Ordering::Acquire)))
+                        .await;
                     // Timer elapsed, sync the connection state
                     conn_state = CONNECTION_STATE.load(Ordering::Acquire);
                     trace!("Syncing connection state to peripheral: {}", conn_state);

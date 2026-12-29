@@ -23,6 +23,12 @@ pub trait Aes128 {
 pub struct Key([u8; 16]);
 
 impl Key {
+    /// Independent sessions for the two matrix senders. Legacy HID receivers
+    /// must never interpret a matrix bitmap as a host report.
+    pub fn matrix(&self, aes: &impl Aes128, right: bool) -> Self {
+        Self(self.derive(aes, b'M', &[b"totem-matrix-v1", &[right as u8]]))
+    }
+
     pub const fn new(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }

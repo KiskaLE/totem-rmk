@@ -47,6 +47,13 @@ pub struct KeyboardEvent {
 }
 
 impl KeyboardEvent {
+    pub fn matrix_key(&self) -> Option<(u8, u8, bool)> {
+        match self.pos {
+            KeyboardEventPos::Key(pos) => Some((pos.row, pos.col, self.pressed)),
+            _ => None,
+        }
+    }
+
     pub fn key(row: u8, col: u8, pressed: bool) -> Self {
         Self {
             pressed,

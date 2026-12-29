@@ -98,7 +98,7 @@ pub(crate) fn chip_init_default(keyboard_config: &KeyboardTomlConfig, peripheral
                 6144
             };
             // One timeslot session for the flash and one that is free for a custom radio protocol
-            let sessions = if peripheral_id.is_none() { 2usize } else { 1 };
+            let sessions = 2usize;
             let ble_init = match &communication {
                 CommunicationConfig::Ble(_) | CommunicationConfig::Both(_, _) => quote! {
                     // Initialize nrf-sdc and ble stack

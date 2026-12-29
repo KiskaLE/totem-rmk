@@ -54,6 +54,7 @@ struct Peer {
 }
 
 pub struct Keyboard<A> {
+    right: bool,
     aes: A,
     key: Key,
     peer: Option<Peer>,
@@ -64,8 +65,21 @@ pub struct Keyboard<A> {
 }
 
 impl<A: Aes128> Keyboard<A> {
+    pub fn matrix(aes: A, master: Key, right: bool) -> Self {
+        let key = master.matrix(&aes, right);
+        Self {
+            right,
+            ..Self::new(aes, key)
+        }
+    }
+
+    pub async fn send_chunk(&mut self, radio: &mut impl Radio, chunk: &Message) -> bool {
+        self.exchange(radio, Content::Answer(chunk)).await.is_some()
+    }
+
     pub fn new(aes: A, key: Key) -> Self {
         Self {
+            right: false,
             aes,
             key,
             peer: None,
@@ -145,7 +159,10 @@ impl<A: Aes128> Keyboard<A> {
 
         while radio.now_us() - started_us < patience_us {
             let nonce = radio.random();
-            let request = data.unwrap_or_else(|| self.hello(&nonce));
+            let mut request = data.unwrap_or_else(|| self.hello(&nonce));
+            if self.right {
+                request.mark_right();
+            }
             let Some(exchange) = radio.run(Exchange::new(request, sweep.clone())).await else {
                 continue;
             };

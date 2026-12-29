@@ -40,4 +40,6 @@ pub(crate) enum SplitMessage {
     Layer(u8),
     /// Pause periodic battery readings, or resume with an immediate sample.
     BatterySleep(bool),
+    Direct(bool),
+    RadioWake,
 }

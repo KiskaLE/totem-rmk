@@ -288,6 +288,16 @@ pub(crate) async fn run_ble_peripheral_manager<
 }
 
 fn defaul_central_conn_param() -> ConnectParams {
+    #[cfg(feature = "dongle")]
+    if crate::dongle::DIRECT.load(Ordering::Acquire) {
+        return ConnectParams {
+            min_connection_interval: Duration::from_millis(200),
+            max_connection_interval: Duration::from_millis(200),
+            max_latency: 4,
+            supervision_timeout: Duration::from_secs(5),
+            ..Default::default()
+        };
+    }
     ConnectParams {
         min_connection_interval: Duration::from_micros(7500),
         max_connection_interval: Duration::from_micros(7500),
@@ -445,6 +455,7 @@ impl<'a, 'b, 'c, C: Controller + ControllerCmdAsync<LeSetPhy>, P: PacketPool> Sp
 
         // Update last activity time when receiving key events from peripheral
         match &message {
+            SplitMessage::RadioWake => update_activity_time(),
             SplitMessage::Key(_) => {
                 debug!("Key activity detected from peripheral");
                 update_activity_time();
@@ -535,8 +546,15 @@ async fn sleep_manager_task<
     #[cfg(feature = "controller")]
     let mut controller_pub = unwrap!(CONTROLLER_CHANNEL.publisher());
 
+    #[cfg(feature = "dongle")]
+    let mut direct = crate::dongle::DIRECT.load(Ordering::Acquire);
     loop {
         if !SLEEPING_STATE.load(Ordering::Acquire) {
+            #[cfg(feature = "dongle")]
+            if direct != crate::dongle::DIRECT.load(Ordering::Acquire) {
+                direct = !direct;
+                update_conn_params(stack, conn, &defaul_central_conn_param()).await;
+            }
             // Wait for timeout or activity (false signal means activity/wakeup)
             match select(
                 Timer::after_secs(SPLIT_CENTRAL_SLEEP_TIMEOUT_SECONDS.into()),

@@ -53,6 +53,8 @@ impl Random {
 
 struct Receiver {
     link: Dongle<Software>,
+    right: Option<Dongle<Software>>,
+    chunks: Vec<Message>,
     started_us: u64,
     /// From the end of a frame until the radio starts to ramp up for the reply.
     thinking_us: u64,
@@ -67,6 +69,8 @@ impl Receiver {
     fn new(seed: u8, started_us: u64) -> Self {
         Self {
             link: Dongle::new(Software, KEY, [seed; 16]),
+            right: None,
+            chunks: Vec::new(),
             started_us,
             thinking_us: 150,
             room: true,
@@ -164,11 +168,22 @@ impl Air {
             };
             dongle.vial.run_until(self.now_us, &mut dongle.questions);
             let question = dongle.questions.waiting(self.now_us);
-            let handled = dongle.link.handle(frame, status, dongle.room, question);
+            let mut incoming = *frame;
+            let handled = if incoming.take_right() {
+                let Some(peer) = dongle.right.as_mut() else {
+                    continue;
+                };
+                peer.handle(&incoming, status, dongle.room, None)
+            } else {
+                dongle.link.handle(&incoming, status, dongle.room, question)
+            };
             dongle
                 .received
                 .extend(handled.received.map(|received| (self.now_us, received)));
             if let Some(answer) = handled.answer {
+                if answer.id & totem_link::matrix::INTERNAL != 0 {
+                    dongle.chunks.push(answer);
+                }
                 let answer = dongle.questions.answer(&answer, self.now_us);
                 dongle.vial.receive(answer, self.now_us);
             }
@@ -509,6 +524,42 @@ fn delivers_everything_quickly() {
     print("undisturbed", &times);
     assert!(times[times.len() / 2] < 3_000);
     assert!(times[times.len() * 99 / 100] < 5_500);
+}
+
+#[test]
+fn two_matrix_senders_keep_their_sessions_across_right_restart() {
+    let mut simulation = Simulation::new(123);
+    let air = &mut simulation.air;
+    air.loss_percent = 10;
+    let receiver = &mut air.dongles[0];
+    receiver.link = Dongle::new(Software, KEY.matrix(&Software, false), [1; 16]);
+    receiver.right = Some(Dongle::new(Software, KEY.matrix(&Software, true), [2; 16]));
+    let mut left = Keyboard::matrix(Software, KEY, false);
+    let mut right = Keyboard::matrix(Software, KEY, true);
+    let config = [0x5a; 1025];
+    for part in totem_link::matrix::chunks(&config) {
+        assert!(run(left.send_chunk(air, &part)).unwrap());
+    }
+    assert_eq!(
+        air.dongles[0].chunks,
+        totem_link::matrix::chunks(&config).collect::<Vec<_>>()
+    );
+    for i in 0..24 {
+        if i == 12 {
+            right = Keyboard::matrix(Software, KEY, true);
+        }
+        assert!(run(left.deliver(air, &key(i * 2))).unwrap());
+        assert!(run(right.deliver(air, &key(i * 2 + 1))).unwrap());
+    }
+    let receiver = &air.dongles[0];
+    assert_eq!(receiver.reports(), (0..48).map(key).collect::<Vec<_>>());
+    let starts: Vec<_> = receiver
+        .received
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, r))| r.first.then_some(i))
+        .collect();
+    assert_eq!(starts, [0, 1, 25]);
 }
 
 #[test]

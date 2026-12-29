@@ -817,6 +817,7 @@ dependencies = [
  "defmt 1.0.1",
  "document-features",
  "embassy-time-driver",
+ "embassy-time-queue-utils",
  "embedded-hal 0.2.7",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -2315,6 +2316,7 @@ dependencies = [
  "embassy-time",
  "embassy-usb",
  "heapless 0.8.0",
+ "rmk",
  "static_cell",
  "totem-link",
  "usbd-hid 0.9.0",
@@ -2328,8 +2330,11 @@ dependencies = [
  "ccm",
  "cipher",
  "cmac",
+ "critical-section",
  "embassy-nrf",
+ "embassy-time",
  "getrandom",
+ "rmk",
 ]
 
 [[package]]

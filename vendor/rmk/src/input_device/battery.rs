@@ -19,7 +19,9 @@ pub(crate) static BATTERY_SLEEP: Signal<crate::RawMutex, bool> = Signal::new();
 const BATTERY_UNKNOWN: u8 = u8::MAX;
 const CHARGING: u8 = 0x80;
 mod estimate;
-pub(crate) use estimate::{Estimate, battery_sample};
+pub use estimate::Estimate;
+#[cfg(feature = "_nrf_ble")]
+pub(crate) use estimate::battery_sample;
 
 static CENTRAL_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
 static PERIPHERAL_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
