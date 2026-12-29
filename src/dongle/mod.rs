@@ -2,7 +2,7 @@
 mod radio;
 use self::radio::Slots;
 use core::future::{pending, Future};
-use embassy_futures::select::{select4, Either4};
+use embassy_futures::select::{select, select4, Either, Either4};
 use embassy_time::{Duration, Instant, Timer};
 use nrf_sdc::mpsl::MultiprotocolServiceLayer;
 use rand_chacha::ChaCha12Rng;
@@ -24,6 +24,11 @@ use totem_link::{
 };
 
 const KEY: Key = Key::from_hex(include_str!("../../dongle.key"));
+
+// Keep the fast slot path through a typing burst. Background polls alone
+// must not keep the high-frequency clock on between heartbeats.
+const TYPING_WINDOW: Duration = Duration::from_millis(250);
+const BACKGROUND_WINDOW: Duration = Duration::from_millis(15);
 
 enum Event {
     Command(DongleCommand),
@@ -71,7 +76,7 @@ where
             snapshot: None,
             repeat: Instant::MAX,
             check: Instant::MAX,
-            rest: Instant::MAX,
+            rest: Instant::MIN,
             last_control: None,
             battery: Estimate::default(),
             level: None,
@@ -101,6 +106,7 @@ where
                     self.check = Instant::MAX;
                     self.repeat = Instant::MAX;
                     self.keyboard.stop_polling();
+                    self.rest = Instant::MIN;
                     self.slots.rest().await;
                     continue;
                 }
@@ -108,6 +114,7 @@ where
                     if let Some((row, col, pressed)) = event.matrix_key() {
                         self.held.set(row, col, pressed);
                         self.send().await;
+                        self.rest = Instant::now() + TYPING_WINDOW;
                     }
                 }
                 Event::Command(DongleCommand::Probe) => {
@@ -135,7 +142,17 @@ where
                     }
                 }
                 Event::Poll => {
-                    if let Some(q) = self.keyboard.poll(&mut self.slots).await {
+                    // A key must not wait through retries of a background poll.
+                    // poll() retains any unsent Vial answer across cancellation.
+                    let result = select(
+                        DONGLE_CHANNEL.ready_to_receive(),
+                        self.keyboard.poll(&mut self.slots),
+                    )
+                    .await;
+                    let Either::Second(question) = result else {
+                        continue;
+                    };
+                    if let Some(q) = question {
                         if q.id & (INTERNAL | CONTROL) == (INTERNAL | CONTROL) {
                             // Confirm before a profile switch stops this transport.
                             if self.keyboard.send_chunk(&mut self.slots, &q).await
@@ -171,7 +188,7 @@ where
                     LED_SIGNAL.signal(LedIndicator::from_bits(self.keyboard.leds() & 31));
                 }
             }
-            self.rest = Instant::now() + Duration::from_millis(15);
+            self.rest = self.rest.max(Instant::now() + BACKGROUND_WINDOW);
         }
     }
 
