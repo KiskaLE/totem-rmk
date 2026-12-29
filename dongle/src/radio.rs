@@ -7,7 +7,7 @@ use core::cell::{RefCell, UnsafeCell};
 use core::mem;
 use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU8, Ordering};
 use totem_link::{
-    matrix::{CONTROL, INTERNAL, REQUEST_CONFIG},
+    matrix::{LeftContact, CONTROL, INTERNAL, REQUEST_CONFIG},
     vial::Message,
 };
 
@@ -110,7 +110,7 @@ fn on_interrupt() {
 }
 
 struct Receiver {
-    last_left: Option<Instant>,
+    left: LeftContact,
     links: [Dongle<HardwareAes>; 2],
     frame: Frame,
     reply: Frame,
@@ -120,7 +120,7 @@ struct Receiver {
 impl Receiver {
     fn new(key: Key, seed: [u8; 16]) -> Self {
         Self {
-            last_left: None,
+            left: LeftContact::default(),
             links: [false, true]
                 .map(|right| Dongle::new(HardwareAes, key.matrix(&HardwareAes, right), seed)),
             frame: Frame::EMPTY,
@@ -143,11 +143,8 @@ impl Receiver {
             let right = self.frame.take_right();
             // Only the dongle currently in contact with the left may pair
             // with the right. A second USB receiver must stay silent.
-            if right
-                && self
-                    .last_left
-                    .is_none_or(|last| last.elapsed().as_millis() > 3000)
-            {
+            let now_us = Instant::now().as_micros();
+            if right && !self.left.recent(now_us) {
                 self.listen();
                 return;
             }
@@ -155,7 +152,6 @@ impl Receiver {
                 leds: (LEDS.load(Ordering::Relaxed) & 31) | CONFIG.load(Ordering::Acquire),
                 position,
             };
-            let now_us = Instant::now().as_micros();
             let command = COMMAND.load(Ordering::Acquire);
             let question = if right {
                 None
@@ -167,25 +163,29 @@ impl Receiver {
             } else {
                 QUESTIONS.lock(|questions| questions.borrow().waiting(now_us))
             };
-            let handled = self.links[right as usize].handle(
-                &self.frame,
-                status,
-                REPORTS.free_capacity() >= 2,
-                question,
-            );
+            let room = REPORTS.free_capacity() >= 2;
+            let (handled, reset) = if right {
+                (self.links[1].handle(&self.frame, status, room, None), false)
+            } else {
+                self.left.handle(
+                    &mut self.links[0],
+                    &self.frame,
+                    status,
+                    room,
+                    question,
+                    now_us,
+                )
+            };
             if let Some(reply) = handled.reply {
                 self.reply = reply;
                 self.is_replying = true;
                 // SAFETY: the receiver is static and it doesn't touch the reply until it is sent.
                 unsafe { radio::send(&self.reply) };
             }
-            if !right && handled.authenticated {
-                self.last_left = Some(Instant::now());
-                if handled.started {
-                    CONFIG.store(REQUEST_CONFIG, Ordering::Release);
-                    COMMAND.store(0, Ordering::Release);
-                    let _ = REPORTS.try_send(Input::Reset);
-                }
+            if reset {
+                CONFIG.store(REQUEST_CONFIG, Ordering::Release);
+                COMMAND.store(0, Ordering::Release);
+                let _ = REPORTS.try_send(Input::Reset);
             }
             if let Some(received) = handled.received {
                 // There is room, it was checked above and nobody else sends.

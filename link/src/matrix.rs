@@ -1,11 +1,54 @@
 //! Matrix state and configuration transfer inside authenticated link frames.
-use crate::{vial::Message, Kind, Report};
+use crate::{
+    dongle::Handled,
+    frame::{Frame, Status},
+    vial::Message,
+    Aes128, Dongle, Kind, Report,
+};
 
 pub const REQUEST_CONFIG: u8 = 0x80;
 pub const INTERNAL: u32 = 1 << 31;
 pub const CONTROL: u32 = 1 << 30;
 const END: u32 = 1 << 29;
 pub const CAPACITY: usize = 8192;
+
+/// The left sends a heartbeat every second. A radio session can change
+/// after just two missed slots, long before this receiver loses contact.
+#[derive(Default)]
+pub struct LeftContact(Option<u64>);
+
+impl LeftContact {
+    pub fn recent(&self, now_us: u64) -> bool {
+        self.0
+            .is_some_and(|last| now_us.saturating_sub(last) <= 3_000_000)
+    }
+
+    /// Return whether the input engine needs a cold start. Announce it in
+    /// this reply, before the sender decides whether to send another frame.
+    pub fn handle(
+        &mut self,
+        link: &mut Dongle<impl Aes128>,
+        frame: &Frame,
+        mut status: Status,
+        room: bool,
+        question: Option<Message>,
+        now_us: u64,
+    ) -> (Handled, bool) {
+        let cold = !self.recent(now_us);
+        if cold {
+            if !room {
+                return (Handled::default(), false);
+            }
+            status.leds |= REQUEST_CONFIG;
+        }
+        let handled = link.handle(frame, status, room, if cold { None } else { question });
+        let reset = cold && handled.authenticated;
+        if handled.authenticated {
+            self.0 = Some(now_us);
+        }
+        (handled, reset)
+    }
+}
 
 pub fn starts_snapshot(message: &Message) -> bool {
     message.id & INTERNAL != 0 && (1..=32).contains(&(message.id & !(INTERNAL | END)))
@@ -86,6 +129,11 @@ impl Staging {
             return None;
         }
         let start = (end - 1) / 32 * 32;
+        // A lost ACK followed by a new session can redeliver the last
+        // chunk with a fresh transport counter.
+        if end == self.used && self.bytes[start..end] == chunk.data[..end - start] {
+            return None;
+        }
         if start == 0 {
             self.used = 0;
         }
@@ -122,6 +170,18 @@ mod tests {
         );
         assert_eq!(right, next);
     }
+    #[test]
+    fn duplicate_chunk_after_reconnect_keeps_progress() {
+        let mut stage = Staging::new();
+        let data = [0x25; 95];
+        let mut parts = chunks(&data);
+        assert!(stage.push(parts.next().unwrap()).is_none());
+        let second = parts.next().unwrap();
+        assert!(stage.push(second).is_none());
+        assert!(stage.push(second).is_none());
+        assert_eq!(stage.push(parts.next().unwrap()), Some(data.as_slice()));
+    }
+
     #[test]
     fn incomplete_snapshot_is_never_installed() {
         let mut stage = Staging::new();

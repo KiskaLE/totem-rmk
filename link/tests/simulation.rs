@@ -52,6 +52,8 @@ impl Random {
 }
 
 struct Receiver {
+    contact: totem_link::matrix::LeftContact,
+    resets: usize,
     link: Dongle<Software>,
     right: Option<Dongle<Software>>,
     chunks: Vec<Message>,
@@ -69,6 +71,8 @@ impl Receiver {
     fn new(seed: u8, started_us: u64) -> Self {
         Self {
             link: Dongle::new(Software, KEY, [seed; 16]),
+            contact: Default::default(),
+            resets: 0,
             right: None,
             chunks: Vec::new(),
             started_us,
@@ -173,7 +177,23 @@ impl Air {
                 let Some(peer) = dongle.right.as_mut() else {
                     continue;
                 };
+                if !dongle.contact.recent(self.now_us) {
+                    continue;
+                }
                 peer.handle(&incoming, status, dongle.room, None)
+            } else if dongle.right.is_some() {
+                let (handled, reset) = dongle.contact.handle(
+                    &mut dongle.link,
+                    &incoming,
+                    status,
+                    dongle.room,
+                    question,
+                    self.now_us,
+                );
+                if reset {
+                    dongle.resets += 1;
+                }
+                handled
             } else {
                 dongle.link.handle(&incoming, status, dongle.room, question)
             };
@@ -560,6 +580,41 @@ fn two_matrix_senders_keep_their_sessions_across_right_restart() {
         .filter_map(|(i, (_, r))| r.first.then_some(i))
         .collect();
     assert_eq!(starts, [0, 1, 25]);
+}
+
+#[test]
+fn brief_loss_preserves_layout_and_held_keys_but_cold_return_requests_it_immediately() {
+    use totem_link::matrix::{Matrix, REQUEST_CONFIG};
+    let mut air = Simulation::new(427).air;
+    air.bluetooth_us = (200_000, 2_500);
+    air.dongles[0].link = Dongle::new(Software, KEY.matrix(&Software, false), [1; 16]);
+    air.dongles[0].right = Some(Dongle::new(Software, KEY.matrix(&Software, true), [2; 16]));
+    let mut left = Keyboard::matrix(Software, KEY, false);
+    let mut held = Matrix::default();
+    held.set(1, 2, true);
+    assert!(run(left.deliver(&mut air, &held.report())).unwrap());
+    assert_eq!(left.leds() & REQUEST_CONFIG, REQUEST_CONFIG);
+    // The configuration is installed. Force fresh radio sessions while
+    // the same physical key stays down, then release it once.
+    for _ in 0..10 {
+        air.now_us += 20_000;
+        left = Keyboard::matrix(Software, KEY, false);
+        assert!(run(left.deliver(&mut air, &held.report())).unwrap());
+        assert_eq!(left.leds() & REQUEST_CONFIG, 0);
+    }
+    assert!(run(left.deliver(&mut air, &Matrix::default().report())).unwrap());
+    assert_eq!(air.dongles[0].resets, 1);
+    let mut state = Matrix::default();
+    let events: Vec<_> = air.dongles[0]
+        .reports()
+        .into_iter()
+        .flat_map(|report| state.changes(Matrix::read(report).unwrap(), false))
+        .collect();
+    assert_eq!(events, [(1, 2, true), (1, 2, false)]);
+    air.now_us += 3_100_000;
+    assert!(run(left.deliver(&mut air, &held.report())).unwrap());
+    assert_eq!(left.leds() & REQUEST_CONFIG, REQUEST_CONFIG);
+    assert_eq!(air.dongles[0].resets, 2);
 }
 
 #[test]

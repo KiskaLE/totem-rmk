@@ -106,9 +106,8 @@ async fn input(map: &RefCell<Map<'_>>, mut led: Output<'static>) {
                     let _ = pending.push_back((right, next));
                     continue;
                 }
-                if received.first {
-                    apply(&mut states, &mut expires, right, Matrix::default()).await;
-                }
+                // Every packet contains the full bitmap. Reconcile it directly
+                // so a session change cannot release and re-press a held key.
                 apply(&mut states, &mut expires, right, next).await;
             }
             None => {
