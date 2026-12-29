@@ -7,6 +7,7 @@ use crate::input_device::InputDevice;
 
 pub struct NrfAdc<'a, const PIN_NUM: usize, const EVENT_NUM: usize> {
     saadc: Saadc<'a, PIN_NUM>,
+    charge_input: Option<(embassy_nrf::gpio::Input<'a>, bool)>,
     polling_interval: Duration,
     light_sleep: Option<Duration>,
     buf: [[i16; PIN_NUM]; 2], // double buffer for waking up
@@ -29,6 +30,7 @@ impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> NrfAdc<'a, PIN_NUM, EVENT
     ) -> Self {
         Self {
             saadc,
+            charge_input: None,
             polling_interval,
             event_type,
             light_sleep,
@@ -39,6 +41,11 @@ impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> NrfAdc<'a, PIN_NUM, EVENT
             adc_state: AdcState::LightSleep,
             active_instant: Instant::MIN,
         }
+    }
+
+    pub fn with_charge_input(mut self, pin: embassy_nrf::gpio::Input<'a>, low_active: bool) -> Self {
+        self.charge_input = Some((pin, low_active));
+        self
     }
 }
 
@@ -119,7 +126,9 @@ impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> InputDevice for NrfAdc<'a
                 Event::Joystick(e)
             }
             AnalogEventType::Battery => {
-                let e = Event::Battery(buf[self.channel_state as usize] as u16);
+                let sample = buf[self.channel_state as usize].max(0) as u16;
+                let charging = self.charge_input.as_ref().is_some_and(|(pin, low)| pin.is_low() == *low);
+                let e = Event::Battery(crate::input_device::battery::battery_sample(sample, charging));
                 self.channel_state += 1;
                 e
             }

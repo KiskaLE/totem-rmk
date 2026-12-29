@@ -29,7 +29,8 @@ pub(crate) fn expand_ble_config(keyboard_config: &KeyboardTomlConfig) -> (TokenS
         CommunicationConfig::Ble(ble) | CommunicationConfig::Both(_, ble) => {
             if ble.enabled {
                 let mut ble_config_tokens = TokenStream2::new();
-                if let Some(charging_state_config) = ble.charge_state.clone() {
+                // With battery ADC enabled, the ADC device owns the charge pin on both halves.
+                if let Some(charging_state_config) = ble.charge_state.clone().filter(|_| ble.battery_adc_pin.is_none()) {
                     let charging_state_pin = format_ident!("{}", charging_state_config.pin);
                     let low_active = charging_state_config.low_active;
                     let pull = if low_active {

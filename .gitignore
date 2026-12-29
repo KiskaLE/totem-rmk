@@ -1,8 +1,13 @@
 target
 
+# Secret shared by the keyboard and its dongles. The firmware contains it too.
+/dongle.key
+
 *.bin
 *.elf
+*.exe
 *.hex
+*.msi
 *.uf2
 
 .pi-lens/

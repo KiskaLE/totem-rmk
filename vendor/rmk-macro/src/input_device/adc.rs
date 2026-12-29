@@ -20,6 +20,7 @@ pub(crate) fn expand_adc_device(
 
             let mut devices = vec![];
             let mut processors = vec![];
+            let mut charge_input = quote! {};
 
             if let Some(ble) = ble_config
                 && ble.enabled
@@ -69,6 +70,16 @@ pub(crate) fn expand_adc_device(
                         },
                         var_name: format_ident!("battery_adc_power_device"),
                     });
+                }
+
+                if let Some(state) = ble.charge_state {
+                    let pin = format_ident!("{}", state.pin);
+                    let low_active = state.low_active;
+                    charge_input = quote! {
+                        .with_charge_input(::embassy_nrf::gpio::Input::new(
+                            p.#pin, if #low_active { ::embassy_nrf::gpio::Pull::Up } else { ::embassy_nrf::gpio::Pull::Down }
+                        ), #low_active)
+                    };
                 }
 
                 let bat_ident = format_ident!("battery_processor");
@@ -144,7 +155,7 @@ pub(crate) fn expand_adc_device(
                                 [#(#adc_type),*],
                                 Duration::from_millis(#default_polling_interval as u64),
                                 #light_sleep_option,
-                            )
+                            ) #charge_input
                         };
                     },
                     var_name: format_ident!("adc_device"),

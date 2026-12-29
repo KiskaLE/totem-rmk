@@ -80,6 +80,7 @@ defmt = [
     "bt-hci?/defmt",
     "heapless/defmt",
 ]
+dongle = ["_ble"]
 esp32c3_ble = [
     "_esp_ble",
     "_no_usb",

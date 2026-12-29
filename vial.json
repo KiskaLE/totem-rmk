@@ -42,6 +42,16 @@
       "name": "SWITCH",
       "title": "Switch default output mode between USB/BLE",
       "shortName": "Switch\nOutput"
+    },
+    {
+      "name": "CLR_PEER",
+      "title": "Hold for 5 seconds to forget the other half",
+      "shortName": "Clear\nPeer"
+    },
+    {
+      "name": "DONGLE",
+      "title": "Use the 2.4 GHz dongle",
+      "shortName": "Dongle"
     }
   ],
   "layouts": {

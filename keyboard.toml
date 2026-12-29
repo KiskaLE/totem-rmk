@@ -57,7 +57,7 @@ No            PrintScreen   Insert        Delete        No            No        
 [[layer]]
 name = "adjust"
 keys = """
-No            No            No            No            No             No            F7            F8            F9            F12
+User0         User1         User2         User8         User6          No            F7            F8            F9            F12
 No            DF(0)         No            No            No             No            F4            F5            F6            F11
 No            No            DF(1)         No            No            No             No            F1            F2            F3            F10           F13
                             _             _             _              _              _             _
@@ -72,6 +72,10 @@ enabled = true
 battery_adc_pin = "P0_31"
 adc_divider_measured = 510
 adc_divider_total = 1510
+
+[ble.charge_state]
+pin = "P0_17"
+low_active = true
 
 [ble.battery_adc_power]
 pin = "P0_14"
@@ -107,3 +111,4 @@ col_pins = ["P1_13", "P1_14", "P1_15", "P0_05", "P0_04"]
 [rmk]
 debounce_time = 50
 split_peripherals_num = 1
+split_central_sleep_timeout_seconds = 300

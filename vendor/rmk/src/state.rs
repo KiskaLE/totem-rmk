@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 /// Current connection type:
 /// - 0: USB
 /// - 1: BLE
+/// - 2: Dongle
 /// - Other: reserved
 pub(crate) static CONNECTION_TYPE: AtomicU8 = AtomicU8::new(0);
 pub(crate) static CONNECTION_STATE: AtomicBool = AtomicBool::new(false);
@@ -11,6 +12,8 @@ pub(crate) static CONNECTION_STATE: AtomicBool = AtomicBool::new(false);
 pub enum ConnectionType {
     Usb = 0,
     Ble = 1,
+    #[cfg(feature = "dongle")]
+    Dongle = 2,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,6 +37,8 @@ impl From<u8> for ConnectionType {
         match value {
             0 => ConnectionType::Usb,
             1 => ConnectionType::Ble,
+            #[cfg(feature = "dongle")]
+            2 => ConnectionType::Dongle,
             _ => unreachable!("Invalid connection type"),
         }
     }
@@ -44,6 +49,8 @@ impl From<ConnectionType> for u8 {
         match conn_type {
             ConnectionType::Usb => 0,
             ConnectionType::Ble => 1,
+            #[cfg(feature = "dongle")]
+            ConnectionType::Dongle => 2,
         }
     }
 }
