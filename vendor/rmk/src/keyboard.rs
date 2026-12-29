@@ -381,6 +381,16 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
         #[cfg(feature = "vial_lock")]
         self.keymap.borrow_mut().matrix_state.update(&event);
 
+        #[cfg(feature = "dongle")]
+        if crate::dongle::DIRECT.load(core::sync::atomic::Ordering::Acquire) {
+            #[cfg(feature = "split")]
+            update_activity_time();
+            crate::dongle::DONGLE_CHANNEL
+                .send(crate::dongle::DongleCommand::Key(event))
+                .await;
+            return;
+        }
+
         // Matrix should process key pressed event first, record the timestamp of key changes
         if event.pressed {
             self.set_timer_value(event, Some(Instant::now()));
@@ -1183,6 +1193,14 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                 }
             }
             Action::DefaultLayer(layer_num) => {
+                #[cfg(feature = "dongle")]
+                if event.pressed {
+                    crate::mirror::CHANGED.signal(());
+                }
+                #[cfg(all(feature = "receiver", not(feature = "_ble")))]
+                if event.pressed {
+                    crate::mirror::CONTROL.signal(0x80 | layer_num);
+                }
                 // Set the default layer
                 self.keymap.borrow_mut().set_default_layer(layer_num);
             }
@@ -1785,6 +1803,10 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
     }
 
     async fn process_user(&mut self, key: KeyCode, event: KeyboardEvent) {
+        #[cfg(all(feature = "receiver", not(feature = "_ble")))]
+        if !event.pressed {
+            crate::mirror::CONTROL.signal((key as u16 - KeyCode::User0 as u16) as u8);
+        }
         debug!("Processing user key: {:?}, event: {:?}", key, event);
         #[cfg(feature = "_ble")]
         {

@@ -35,6 +35,17 @@ pub(crate) const QUESTION_LEN: usize = ACK_HEADER + Status::LEN + Message::LEN +
 pub struct Frame([u8; 1 + MAX_PAYLOAD]);
 
 impl Frame {
+    /// Routing hint only. The selected receiver still authenticates with its own key.
+    pub fn take_right(&mut self) -> bool {
+        let right = self.0[1] & 0x80 != 0;
+        self.0[1] &= 0x7f;
+        right
+    }
+
+    pub(crate) fn mark_right(&mut self) {
+        self.0[1] |= 0x80;
+    }
+
     pub const EMPTY: Self = Self([0; 1 + MAX_PAYLOAD]);
 
     pub(crate) fn with_len(len: usize) -> Self {

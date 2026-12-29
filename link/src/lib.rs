@@ -1,7 +1,7 @@
-//! 2.4 GHz link between the left half of the keyboard and its USB dongle.
+//! 2.4 GHz links between both keyboard halves and their USB dongle.
 //!
 //! The dongle always listens and keeps hopping over [`hop::CHANNELS`]. The
-//! keyboard is silent until it has a HID report to deliver. It then sends the
+//! keyboard sends matrix snapshots in the report envelope. It sends the
 //! report again and again, following the dongle over the channels, until the
 //! dongle acknowledges it. Every reply tells the keyboard where in the hopping
 //! sequence the dongle is, so the next report usually gets through at once.
@@ -16,8 +16,9 @@
 //! | Ack      | dongle    | type, session, counter (4), own counter (4) | [`frame::Status`] (4), whether there is a question (1) | 8 |
 //! | Question | dongle    | type, session, counter (4), own counter (4) | [`frame::Status`] (4), [`vial::Message`] (36) | 8 |
 //!
-//! Polls, Questions and Answers carry the messages of [`vial`], the only reason for the keyboard
-//! to talk without a report. If the dongle has no question, it replies to a Poll with an Ack.
+//! Polls, Questions and Answers carry [`vial`] messages and [`matrix`] configuration.
+//! Right-hand requests use bit 7 of the type for routing and a separate key.
+//! If the dongle has no question, it replies to a Poll with an Ack.
 //!
 //! Both sides share one secret [`Key`]. Hello and Welcome exchange random
 //! nonces and the key of the session is derived from them, so nothing recorded
@@ -32,6 +33,7 @@ pub mod dongle;
 pub mod frame;
 pub mod hop;
 pub mod keyboard;
+pub mod matrix;
 #[cfg(feature = "radio")]
 pub mod radio;
 pub mod report;

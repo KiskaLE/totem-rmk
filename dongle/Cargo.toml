@@ -11,6 +11,7 @@ name = "dongle"
 path = "src/main.rs"
 
 [dependencies]
+rmk = { version = "0.8", default-features = false, features = ["receiver"] }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.5"
 embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread"] }
@@ -19,7 +20,7 @@ embassy-nrf = { version = "0.8", features = ["nrf52840", "time-driver-rtc1", "un
 embassy-sync = "0.7"
 embassy-time = { version = "0.5", features = ["tick-hz-32_768"] }
 # One handler for each HID interface and one for the state of the bus.
-embassy-usb = { version = "0.5", features = ["max-interface-count-6", "max-handler-count-7"] }
+embassy-usb = { version = "0.5", features = ["max-interface-count-8", "max-handler-count-8"] }
 heapless = "0.8"
 static_cell = "2"
 totem-link = { path = "../link", features = ["radio"] }

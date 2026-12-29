@@ -72,6 +72,11 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
     /// If also receives split messages from the central through `SplitReader`.
     pub(crate) async fn run(&mut self) {
         CONNECTION_STATE.store(ConnectionState::Connected.into(), core::sync::atomic::Ordering::Release);
+        crate::input_device::battery::BATTERY_SLEEP.signal(false);
+        #[cfg(feature = "dongle")]
+        let mut direct = false;
+        #[cfg(feature = "dongle")]
+        let mut sleeping = false;
 
         #[cfg(feature = "controller")]
         let mut controller_pub = unwrap!(CONTROLLER_CHANNEL.publisher());
@@ -87,6 +92,22 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                 embassy_futures::select::Either3::First(m) => match m {
                     // Currently only handle the central state message
                     Ok(split_message) => match split_message {
+                        SplitMessage::BatterySleep(state) => {
+                            #[cfg(feature = "dongle")]
+                            {
+                                sleeping = state;
+                            }
+                            crate::input_device::battery::BATTERY_SLEEP.signal(state);
+                        }
+                        #[cfg(feature = "dongle")]
+                        SplitMessage::Direct(enabled) => {
+                            if direct && !enabled {
+                                crate::dongle::DONGLE_CHANNEL
+                                    .send(crate::dongle::DongleCommand::Stop)
+                                    .await;
+                            }
+                            direct = enabled;
+                        }
                         SplitMessage::ConnectionState(state) => {
                             trace!("Received connection state update: {}", state);
                             CONNECTION_STATE.store(state, core::sync::atomic::Ordering::Release);
@@ -125,6 +146,17 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                     }
                 },
                 embassy_futures::select::Either3::Second(e) => {
+                    #[cfg(feature = "dongle")]
+                    if direct {
+                        crate::dongle::DONGLE_CHANNEL
+                            .send(crate::dongle::DongleCommand::Key(e))
+                            .await;
+                        if sleeping {
+                            sleeping = false;
+                            self.split_driver.write(&SplitMessage::RadioWake).await.ok();
+                        }
+                        continue;
+                    }
                     // Only send the key event if the connection is established
                     if CONNECTION_STATE.load(core::sync::atomic::Ordering::Acquire) {
                         debug!("Writing split key event to central");
@@ -134,6 +166,10 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                     }
                 }
                 embassy_futures::select::Either3::Third(e) => {
+                    #[cfg(feature = "dongle")]
+                    if let crate::event::Event::Battery(sample) = e {
+                        let _ = crate::dongle::DONGLE_CHANNEL.try_send(crate::dongle::DongleCommand::Battery(sample));
+                    }
                     if CONNECTION_STATE.load(core::sync::atomic::Ordering::Acquire) {
                         debug!("Writing split event to central: {:?}", e);
                         self.split_driver.write(&SplitMessage::Event(e)).await.ok();
@@ -142,6 +178,12 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                     }
                 }
             }
+        }
+        #[cfg(feature = "dongle")]
+        if direct {
+            crate::dongle::DONGLE_CHANNEL
+                .send(crate::dongle::DongleCommand::Stop)
+                .await;
         }
     }
 }

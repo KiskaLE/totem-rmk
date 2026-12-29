@@ -228,11 +228,6 @@ async fn run_vial(interface: HidReaderWriter<'static, Driver, VIAL_MESSAGE, VIAL
 }
 
 impl Computer {
-    /// What the computer believes to be held down.
-    pub fn held(&self) -> &Held {
-        &self.held
-    }
-
     /// Passes a report on. It is dropped if the computer isn't interested.
     pub async fn send(&mut self, report: &Report) {
         if !self.held.is_changed_by(report) {

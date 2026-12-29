@@ -1,46 +1,41 @@
-//! Delivers the reports of the keyboard to a USB dongle over its own 2.4 GHz link and answers
-//! the questions that Vial has on the other side.
-
+//! Matrix sender shared by both halves. Only the left serves configuration and Vial.
 mod radio;
-
+use self::radio::Slots;
 use core::future::{pending, Future};
-
-use embassy_futures::select::{select, select3, Either, Either3};
+use embassy_futures::select::{select, select4, Either, Either4};
 use embassy_time::{Duration, Instant, Timer};
 use nrf_sdc::mpsl::MultiprotocolServiceLayer;
 use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
-use rmk::channel::LED_SIGNAL;
-use rmk::dongle::vial::{self, ANSWER, QUESTION};
-use rmk::dongle::{DongleCommand, DONGLE_CHANNEL};
-use rmk::hid::Report as HidReport;
-use rmk::input_device::battery::battery_reports;
-use rmk::types::led_indicator::LedIndicator;
-use totem_link::vial::Message;
-use totem_link::{Address, Aes128, Battery, Held, Key, Keyboard, Kind, Report};
-
-use self::radio::Slots;
+use rmk::{
+    channel::LED_SIGNAL,
+    dongle::{
+        self,
+        vial::{self, ANSWER, QUESTION},
+        DongleCommand, Snapshot, DONGLE_CHANNEL, SNAPSHOT,
+    },
+    input_device::battery::{battery_reports, Estimate},
+    types::led_indicator::LedIndicator,
+};
+use totem_link::{
+    matrix::{self, Matrix, CONTROL, INTERNAL, REQUEST_CONFIG},
+    vial::Message,
+    Address, Aes128, Battery, Key, Keyboard,
+};
 
 const KEY: Key = Key::from_hex(include_str!("../../dongle.key"));
 
-/// How often to repeat what is held down. The dongle releases everything if it doesn't
-/// hear from the keyboard for a while.
-const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
-/// The same if there is no dongle.
-const RETRY_INTERVAL: Duration = Duration::from_secs(1);
-
-/// How long to stay ready for the next report.
-const REST_DELAY: Duration = Duration::from_secs(2);
+// Keep the fast slot path through a typing burst. Background polls alone
+// must not keep the high-frequency clock on between heartbeats.
+const TYPING_WINDOW: Duration = Duration::from_millis(250);
+const BACKGROUND_WINDOW: Duration = Duration::from_millis(15);
 
 enum Event {
     Command(DongleCommand),
-    /// RMK has answered Vial.
     Answer(vial::Message),
-    /// It is time to repeat what is held down.
+    Config(Snapshot),
     Repeat,
-    /// It is time to ask the dongle whether Vial wants something.
     Poll,
-    /// Nothing has happened for a while.
     Rest,
 }
 
@@ -48,168 +43,253 @@ pub struct DongleLink<F> {
     setup: Option<F>,
     keyboard: Keyboard<HardwareAes>,
     slots: Slots,
-    held: Held,
-    /// When the last report was sent.
-    reported: Instant,
-    /// When to stop being ready for more.
+    right: bool,
+    held: Matrix,
+    snapshot: Option<Snapshot>,
+    repeat: Instant,
+    check: Instant,
     rest: Instant,
-    was_connected: bool,
-    leds: u8,
+    last_control: Option<u32>,
+    battery: Estimate,
+    level: Option<u8>,
 }
 
 impl<F, T, E> DongleLink<F>
 where
     F: Future<Output = Result<T, E>>,
 {
-    /// The `setup` runs before anything else. It has to make sure that Bluetooth doesn't
-    /// keep the radio for itself all the time.
     pub fn new(
         mpsl: &'static MultiprotocolServiceLayer<'static>,
         random: &mut ChaCha12Rng,
         setup: F,
+        right: bool,
     ) -> Self {
         let aes = HardwareAes(mpsl);
         let address = Address::new(&aes, &KEY);
         let random = defmt::unwrap!(ChaCha12Rng::from_rng(random).ok());
         Self {
             setup: Some(setup),
-            keyboard: Keyboard::new(aes, KEY),
+            keyboard: Keyboard::matrix(aes, KEY, right),
             slots: Slots::new(mpsl, address, random),
-            held: Held::default(),
-            reported: Instant::MIN,
+            right,
+            held: Matrix::default(),
+            snapshot: None,
+            repeat: Instant::MAX,
+            check: Instant::MAX,
             rest: Instant::MIN,
-            was_connected: false,
-            leds: 0,
+            last_control: None,
+            battery: Estimate::default(),
+            level: None,
         }
     }
 
     pub async fn polling_loop(&mut self) {
         if let Some(setup) = self.setup.take() {
             if setup.await.is_err() {
-                defmt::error!("Bluetooth didn't accept its new limits, the dongle may be slow");
+                defmt::warn!("BLE event length unchanged");
             }
         }
         loop {
-            match self.next_event().await {
-                Event::Command(DongleCommand::Report(report)) => {
-                    let report = convert(report);
-                    self.held.update(&report);
-                    // Without the dongle, only the last report is worth trying.
-                    if self.keyboard.is_connected() || DONGLE_CHANNEL.is_empty() {
-                        self.deliver(&report).await;
-                    }
-                }
+            let event = self.next().await;
+            let check_config = matches!(
+                event,
+                Event::Poll | Event::Repeat | Event::Command(DongleCommand::Key(_))
+            );
+            match event {
                 Event::Command(DongleCommand::Stop) => {
-                    for release in core::mem::take(&mut self.held).releases() {
-                        self.deliver(&release).await;
+                    if self.held != Matrix::default() {
+                        self.held = Matrix::default();
+                        self.send().await;
                     }
+                    self.snapshot = None;
+                    self.last_control = None;
+                    self.check = Instant::MAX;
+                    self.repeat = Instant::MAX;
                     self.keyboard.stop_polling();
+                    self.rest = Instant::MIN;
+                    self.slots.rest().await;
+                    continue;
                 }
-                Event::Answer(vial::Message { id, data }) => {
-                    self.keyboard.answer(Message { id, data });
-                }
-                Event::Repeat => {
-                    for report in self.held.reports() {
-                        self.deliver(&report).await;
+                Event::Command(DongleCommand::Key(event)) => {
+                    if let Some((row, col, pressed)) = event.matrix_key() {
+                        self.held.set(row, col, pressed);
+                        self.send().await;
+                        self.rest = Instant::now() + TYPING_WINDOW;
                     }
                 }
-                Event::Poll => self.poll().await,
-                Event::Rest => self.slots.rest().await,
-            }
-        }
-    }
-
-    async fn next_event(&self) -> Event {
-        let interval = if self.keyboard.is_connected() {
-            REPEAT_INTERVAL
-        } else {
-            RETRY_INTERVAL
-        };
-        let repeat = (!self.held.is_empty()).then_some((self.reported + interval, Event::Repeat));
-        let poll = self.keyboard.next_poll_us();
-        let poll = poll.map(|at_us| (Instant::from_micros(at_us), Event::Poll));
-        let rest = (!self.slots.is_resting()).then_some((self.rest, Event::Rest));
-        let next = [repeat, poll, rest]
-            .into_iter()
-            .flatten()
-            .min_by_key(|(at, _)| *at);
-        let timeout = async {
-            match next {
-                Some((at, event)) => {
-                    Timer::at(at).await;
-                    event
+                Event::Command(DongleCommand::Probe) => {
+                    if self.snapshot.is_some() && self.check == Instant::MAX {
+                        self.sync().await;
+                    }
                 }
-                None => pending().await,
+                Event::Command(DongleCommand::Battery(sample)) => {
+                    // Same XIAO divider as keyboard.toml. Filter once per ADC reading.
+                    self.level =
+                        Some(
+                            self.battery
+                                .report(sample, 510, 1510, Instant::now().as_secs()),
+                        );
+                    continue;
+                }
+                Event::Config(config) => {
+                    self.snapshot = Some(config);
+                    self.sync().await;
+                }
+                Event::Repeat => self.send().await,
+                Event::Answer(vial::Message { id, data }) => {
+                    if self.snapshot.is_some() {
+                        self.keyboard.answer(Message { id, data });
+                    }
+                }
+                Event::Poll => {
+                    // A key must not wait through retries of a background poll.
+                    // poll() retains any unsent Vial answer across cancellation.
+                    let result = select(
+                        DONGLE_CHANNEL.ready_to_receive(),
+                        self.keyboard.poll(&mut self.slots),
+                    )
+                    .await;
+                    let Either::Second(question) = result else {
+                        continue;
+                    };
+                    if let Some(q) = question {
+                        if q.id & (INTERNAL | CONTROL) == (INTERNAL | CONTROL) {
+                            // Confirm before a profile switch stops this transport.
+                            if self.keyboard.send_chunk(&mut self.slots, &q).await
+                                && self.last_control != Some(q.id)
+                            {
+                                self.last_control = Some(q.id);
+                                rmk::mirror::CONTROL.signal(q.id as u8);
+                            }
+                        } else if q.id & INTERNAL == 0 {
+                            QUESTION.signal(vial::Message {
+                                id: q.id,
+                                data: q.data,
+                            });
+                        }
+                    }
+                    self.check = Instant::now() + Duration::from_secs(1);
+                }
+                Event::Rest => {
+                    self.slots.rest().await;
+                    continue;
+                }
+            }
+            if !self.right && self.snapshot.is_some() {
+                if !self.keyboard.is_connected() {
+                    dongle::READY.signal(false);
+                    self.check = Instant::MAX;
+                    self.held = Matrix::default();
+                    self.repeat = Instant::MAX;
+                } else {
+                    if check_config && self.keyboard.leds() & REQUEST_CONFIG != 0 {
+                        self.sync().await;
+                    }
+                    LED_SIGNAL.signal(LedIndicator::from_bits(self.keyboard.leds() & 31));
+                }
+            }
+            self.rest = self.rest.max(Instant::now() + BACKGROUND_WINDOW);
+        }
+    }
+
+    async fn sync(&mut self) {
+        let Some(config) = self.snapshot.as_ref() else {
+            return;
+        };
+        for chunk in matrix::chunks(&config.bytes[..config.len]) {
+            if !self.keyboard.send_chunk(&mut self.slots, &chunk).await {
+                dongle::READY.signal(false);
+                self.check = Instant::MAX;
+                return;
+            }
+        }
+        // The last frame is acknowledged in the ISR before the main loop
+        // can decode the map. Wait for the receiver to confirm installation.
+        for _ in 0..5 {
+            Timer::after_millis(3).await;
+            if !self
+                .keyboard
+                .deliver(&mut self.slots, &self.held.report())
+                .await
+            {
+                break;
+            }
+            if self.keyboard.leds() & REQUEST_CONFIG == 0 {
+                dongle::READY.signal(true);
+                self.check = Instant::now() + Duration::from_secs(1);
+                return;
+            }
+        }
+        dongle::READY.signal(false);
+        self.check = Instant::now() + Duration::from_secs(1);
+    }
+
+    async fn send(&mut self) {
+        let battery = if self.right {
+            Battery {
+                left: None,
+                right: self.level,
+            }
+        } else {
+            let [left, right] = battery_reports();
+            Battery { left, right }
+        };
+        self.keyboard.set_battery(battery);
+        self.keyboard
+            .deliver(&mut self.slots, &self.held.report())
+            .await;
+        self.repeat = if self.held == Matrix::default() {
+            Instant::MAX
+        } else {
+            Instant::now()
+                + Duration::from_millis(if self.keyboard.is_connected() {
+                    100
+                } else {
+                    1000
+                })
+        };
+    }
+
+    async fn next(&self) -> Event {
+        let poll = self
+            .keyboard
+            .next_poll_us()
+            .map(Instant::from_micros)
+            .unwrap_or(Instant::MAX)
+            .min(self.check);
+        let rest = if self.slots.is_resting() {
+            Instant::MAX
+        } else {
+            self.rest
+        };
+        let deadline = self.repeat.min(poll).min(rest);
+        let timeout = async {
+            if deadline == Instant::MAX {
+                pending::<()>().await;
+            }
+            Timer::at(deadline).await;
+            if deadline == self.repeat {
+                Event::Repeat
+            } else if deadline == poll {
+                Event::Poll
+            } else {
+                Event::Rest
             }
         };
-
-        // If more of them are ready, the first one wins.
-        match select3(DONGLE_CHANNEL.receive(), ANSWER.wait(), timeout).await {
-            Either3::First(command) => Event::Command(command),
-            Either3::Second(answer) => Event::Answer(answer),
-            Either3::Third(event) => event,
-        }
-    }
-
-    async fn deliver(&mut self, report: &Report) {
-        let [left, right] = battery_reports();
-        self.keyboard.set_battery(Battery { left, right });
-        self.keyboard.deliver(&mut self.slots, report).await;
-        self.reported = Instant::now();
-        self.rest = self.reported + REST_DELAY;
-        self.pass_on_changes();
-    }
-
-    async fn poll(&mut self) {
-        // It must not delay reports.
-        let poll = self.keyboard.poll(&mut self.slots);
-        if let Either::Second(Some(question)) =
-            select(DONGLE_CHANNEL.ready_to_receive(), poll).await
+        match select4(
+            DONGLE_CHANNEL.receive(),
+            SNAPSHOT.wait(),
+            ANSWER.wait(),
+            timeout,
+        )
+        .await
         {
-            let Message { id, data } = question;
-            QUESTION.signal(vial::Message { id, data });
-            self.rest = Instant::now() + REST_DELAY;
-        }
-        self.pass_on_changes();
-    }
-
-    fn pass_on_changes(&mut self) {
-        let is_connected = self.keyboard.is_connected();
-        if is_connected != self.was_connected {
-            self.was_connected = is_connected;
-            defmt::info!("Dongle connected: {}", is_connected);
-        }
-        if self.keyboard.leds() != self.leds {
-            self.leds = self.keyboard.leds();
-            LED_SIGNAL.signal(LedIndicator::from_bits(self.leds));
+            Either4::First(c) => Event::Command(c),
+            Either4::Second(s) => Event::Config(s),
+            Either4::Third(a) => Event::Answer(a),
+            Either4::Fourth(e) => e,
         }
     }
-}
-
-fn convert(report: HidReport) -> Report {
-    let mut data = [0; 8];
-    let kind = match report {
-        HidReport::KeyboardReport(report) => {
-            data[0] = report.modifier;
-            data[2..].copy_from_slice(&report.keycodes);
-            Kind::Keyboard
-        }
-        HidReport::MouseReport(report) => {
-            data[0] = report.buttons;
-            let movement = [report.x, report.y, report.wheel, report.pan];
-            data[1..5].copy_from_slice(&movement.map(|distance| distance as u8));
-            Kind::Mouse
-        }
-        HidReport::MediaKeyboardReport(report) => {
-            data[..2].copy_from_slice(&report.usage_id.to_le_bytes());
-            Kind::Media
-        }
-        HidReport::SystemControlReport(report) => {
-            data[0] = report.usage_id;
-            Kind::System
-        }
-    };
-    Report { kind, data }
 }
 
 struct HardwareAes(&'static MultiprotocolServiceLayer<'static>);

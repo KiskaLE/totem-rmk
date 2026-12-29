@@ -31,6 +31,10 @@ pub struct Received {
 
 #[derive(Default)]
 pub struct Handled {
+    /// A valid session packet (including a retry or poll), never a greeting.
+    pub authenticated: bool,
+    /// First authenticated message of a new keyboard session.
+    pub started: bool,
     /// Has to be sent right away on the channel the frame came from.
     pub reply: Option<Frame>,
     pub received: Option<Received>,
@@ -141,12 +145,18 @@ impl<A: Aes128> Dongle<A> {
             return None;
         }
 
-        let mut handled = Handled::default();
+        let mut handled = Handled {
+            authenticated: true,
+            ..Handled::default()
+        };
+        if is_pending && !room {
+            return None;
+        }
         // The same counter means that the keyboard didn't get our reply.
         if counter > peer.received {
             let content = &payload[DATA_HEADER..];
             match kind {
-                DATA if !room => return None,
+                DATA | ANSWER if !room => return None,
                 DATA => {
                     let mut report = [0; Report::LEN];
                     report.copy_from_slice(&content[..Report::LEN]);
@@ -163,6 +173,7 @@ impl<A: Aes128> Dongle<A> {
             }
         }
         if is_pending {
+            handled.started = true;
             self.active = self.pending.take();
         }
 

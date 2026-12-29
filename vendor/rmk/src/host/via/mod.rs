@@ -98,6 +98,19 @@ impl<
         let mut via_report = self.reader_writer.read_report().await?;
 
         self.process_via_packet(&mut via_report, self.keymap).await;
+        #[cfg(feature = "dongle")]
+        if matches!(
+            ViaCommand::from(via_report.output_data[0]),
+            ViaCommand::DynamicKeymapSetKeyCode
+                | ViaCommand::DynamicKeymapSetBuffer
+                | ViaCommand::DynamicKeymapReset
+                | ViaCommand::DynamicKeymapMacroSetBuffer
+                | ViaCommand::DynamicKeymapMacroReset
+                | ViaCommand::SetKeyboardValue
+                | ViaCommand::EepromReset
+        ) {
+            crate::mirror::CHANGED.signal(());
+        }
 
         // Send via report back after processing
         self.reader_writer.write_report(via_report).await?;

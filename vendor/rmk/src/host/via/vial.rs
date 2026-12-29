@@ -32,6 +32,16 @@ pub(crate) async fn process_vial<
 ) {
     // report.output_data[0] == 0xFE -> vial commands
     let vial_command = report.output_data[1].into();
+    #[cfg(feature = "dongle")]
+    if matches!(vial_command, VialCommand::SetBehaviorSetting | VialCommand::SetEncoder)
+        || (matches!(vial_command, VialCommand::DynamicEntryOp)
+            && matches!(
+                VialDynamic::from(report.output_data[2]),
+                VialDynamic::DynamicVialMorseSet | VialDynamic::DynamicVialComboSet
+            ))
+    {
+        crate::mirror::CHANGED.signal(());
+    }
     debug!("Received vial command: {:?}", vial_command);
     match vial_command {
         VialCommand::GetKeyboardId => {

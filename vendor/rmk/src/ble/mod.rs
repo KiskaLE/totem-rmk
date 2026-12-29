@@ -408,6 +408,9 @@ pub(crate) async fn run_ble<
                     }
                     #[cfg(feature = "dongle")]
                     ConnectionType::Dongle => {
+                        crate::dongle::READY.reset();
+                        crate::mirror::CONTROL.reset();
+                        crate::mirror::CHANGED.reset();
                         info!("Dongle mode, not advertising");
                         #[cfg(feature = "controller")]
                         send_controller_event(&mut controller_pub, ControllerEvent::BleState(0, BleState::None));
@@ -428,7 +431,14 @@ pub(crate) async fn run_ble<
                             BleLedReader {},
                             DongleWriter {},
                         );
-                        select(dongle_fut, profile_manager.update_profile()).await;
+                        select3(
+                            dongle_fut,
+                            profile_manager.update_profile(),
+                            crate::dongle::configuration(keymap),
+                        )
+                        .await;
+                        crate::dongle::direct(false);
+                        crate::dongle::SNAPSHOT.reset();
                         DONGLE_CHANNEL.send(DongleCommand::Stop).await;
                         continue;
                     }

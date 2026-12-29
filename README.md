@@ -17,9 +17,11 @@ Keyboard hardware, layers, and debounce are configured in `keyboard.toml`.
 
 ## Dongle
 
-The dongle is a Seeed Studio XIAO nRF52840 plugged into the computer, no other parts are needed. It only connects the keyboard with the computer. The keymap stays in the keyboard, and the keyboard still works over Bluetooth without the dongle.
+This branch uses a Seeed Studio XIAO nRF52840 as a USB receiver. In dongle mode both halves transmit their own 4 × 5 matrix directly over 2.4 GHz. The receiver runs RMK on the combined matrix, including chords across halves. Each half repeats held keys every 100 ms. The receiver releases only the silent half after 500 ms.
 
-Flash `totem-dongle.uf2` to the dongle and `totem-central.uf2` to the central half. Both have to come from the same version of this repository. Every computer can have its own dongle with the same image. If more of them are in range, the keyboard uses the one that answers first.
+Flash all three boards from the same build. The previous HID relay firmware is incompatible. The left half owns the persistent layout and Vial settings. On activation it sends a complete snapshot to RAM on the receiver. This includes all five layers, hand positions, macros, combos, tap dances and timing settings. The receiver checks the format and dimensions and decodes the complete update before installing it. A replacement receiver needs the same firmware and shared key. The BLE profiles stay on the keyboard.
+
+The halves keep a 200 ms BLE control link in direct mode. The left checks the receiver once a second for control commands and Vial requests. If the receiver disappears, the halves return to local key processing so the Bluetooth selection keys still work. Select a Bluetooth profile to connect without a dongle. To reconnect a previously absent receiver in dongle mode, press and release a harmless key such as Shift and wait for the red LED to turn off. That first press may only trigger synchronization.
 
 These keys select the connection, and the keyboard remembers it:
 
@@ -31,23 +33,34 @@ These keys select the connection, and the keyboard remembers it:
 
 By default, they are in the first row of the `adjust` layer. A keymap saved in the keyboard survives flashing, so if you have already used the keyboard, add them in Vial.
 
-The red LED of the dongle is on until the first key press arrives.
+The red LED stays on until the first configuration has been installed.
 
-Vial works through the dongle too. The dongle can't contact the keyboard first, so after you open Vial, press a key that types something, for example Shift. Until then, the window of Vial doesn't respond. If you don't press anything for 20 seconds, Vial shows an error. Click *Refresh* and press a key. After that, changes go through right away. Only if you don't change anything for ten minutes, the next change needs a key press again.
+Vial requests through the dongle go to the left half. Configuration writes trigger a fresh snapshot after a short delay to group consecutive edits. The receiver keeps no persistent copy. The initial Vial request can take up to a polling interval. The Vial matrix tester on the left cannot see right-hand presses that travel directly to the receiver.
 
 Vial also works over a USB cable, even if the dongle is selected, and over Bluetooth.
 
-The first build creates `dongle.key`, the secret that protects the link. Keep it, because the keyboard and its dongles have to be built with the same key. The images of the central half and the dongle contain it too, so don't publish them.
+The first build creates `dongle.key`, the secret shared by the three boards. Keep it private and retain it across builds. All three firmware images contain it. Do not publish them.
 
-`cargo make test` tests the link on the computer, including interference and restarts of the dongle.
+`cargo make test` runs the host tests, including packet loss, right-half restarts, snapshot transfer, and a cross-half layer change.
+
+### Hardware checks for this experimental branch
+
+1. Save a Vial export before flashing. Start with one receiver and check typing on both halves, including simultaneous keys, home-row modifiers and layer taps across halves.
+2. Remap a key through Vial, unplug the receiver and select BT0. Check the same key over Bluetooth. Edit it again over Bluetooth, select DONGLE, release the layer keys and verify the edit after synchronization.
+3. Power-cycle the receiver and check that the layout returns. Disconnect one half while holding a modifier and check for stuck keys. Test a second receiver separately before trying both in range.
+4. Leave the keyboard untouched for five minutes and wake each half in turn. Measure each battery's current separately while idle and typing.
 
 ## Battery in the Windows tray
 
 A small program shows the battery of both halves in the notification area, over Bluetooth, over a USB cable and with the dongle. The left battery in the icon belongs to the left half. A battery turns red at 20 % and gray if its level is unknown. Point at the icon to see the numbers.
 
-A charging half turns green even below 20%, and the tooltip shows “charging” beside its percentage. Both halves sample the XIAO nRF52840 charge pin (P0.17, active low) with the battery voltage every 30 seconds. The indicator clears after charging stops and the next reading reaches the app.
+A charging half turns green even below 20%, and the tooltip shows “charging” beside its percentage. While active, both halves sample the XIAO nRF52840 charge pin (P0.17, active low) with the battery voltage every 30 seconds. The percentage is an estimate based on a typical single-cell LiPo curve. A median filter rejects isolated voltage dips and spikes.
 
-Install tray version 1.2 or newer before flashing both halves. Older apps can display charging levels above 100%. The dongle needs no update for this feature.
+After five minutes without input, both halves pause battery sampling. In Bluetooth and wired modes the BLE interval between halves also changes from 7.5 ms to 200 ms. Activity restores the active interval and triggers fresh readings. In direct mode the BLE control link stays at 200 ms.
+
+The tray keeps the last known values, including charging status. The first key press can reach the dongle before fresh readings arrive, so press another key a few seconds later to refresh the display. Flash both halves for this behavior.
+
+Install tray version 1.2 or newer. Older apps can display charging levels above 100%.
 
 Run `totem-tray.msi` to install or update the app for your Windows account. You don't need administrator rights.
 

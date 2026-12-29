@@ -91,6 +91,8 @@ pub mod keymap;
 pub mod layout_macro;
 pub mod light;
 pub mod matrix;
+#[cfg(any(feature = "receiver", feature = "dongle"))]
+pub mod mirror;
 pub mod morse;
 #[cfg(feature = "split")]
 pub mod split;

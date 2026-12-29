@@ -19,3 +19,8 @@ embassy-nrf = { version = "0.8", features = ["nrf52840", "unstable-pac"], option
 [dev-dependencies]
 aes = "0.8"
 getrandom = "0.2"
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+embassy-time = { version = "0.5", features = ["std", "generic-queue-64"] }
+rmk = { version = "0.8", default-features = false, features = ["receiver"] }

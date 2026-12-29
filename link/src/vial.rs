@@ -87,7 +87,8 @@ impl Questions {
                 Some(answer)
             }
             _ => {
-                let id = self.last.id.wrapping_add(1);
+                // High bit is reserved for internal matrix configuration messages.
+                let id = self.last.id.wrapping_add(1) & 0x7fff_ffff;
                 self.last = Message { id, data };
                 self.state = State::Waiting;
                 None

@@ -26,7 +26,7 @@ pub struct RmkConfig<'a> {
     pub ble_battery_config: BleBatteryConfig<'a>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Hand {
     Unknown,
@@ -235,7 +235,7 @@ impl Default for DeviceConfig<'_> {
 }
 
 /// Config for mouse key behavior
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MouseKeyConfig {
     // Accelerated mode parameters
     /// Initial delay between pressing a movement key and first cursor movement (in milliseconds)

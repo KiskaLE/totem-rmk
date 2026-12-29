@@ -38,4 +38,8 @@ pub(crate) enum SplitMessage {
     KeyboardIndicator(u8),
     /// Layer number from central to peripheral
     Layer(u8),
+    /// Pause periodic battery readings, or resume with an immediate sample.
+    BatterySleep(bool),
+    Direct(bool),
+    RadioWake,
 }
