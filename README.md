@@ -45,7 +45,11 @@ The first build creates `dongle.key`, the secret that protects the link. Keep it
 
 A small program shows the battery of both halves in the notification area, over Bluetooth, over a USB cable and with the dongle. The left battery in the icon belongs to the left half. A battery turns red at 20 % and gray if its level is unknown. Point at the icon to see the numbers.
 
-A charging half turns green even below 20%, and the tooltip shows “charging” beside its percentage. Both halves sample the XIAO nRF52840 charge pin (P0.17, active low) with the battery voltage every 30 seconds. The indicator clears after charging stops and the next reading reaches the app.
+A charging half turns green even below 20%, and the tooltip shows “charging” beside its percentage. While active, both halves sample the XIAO nRF52840 charge pin (P0.17, active low) with the battery voltage every 30 seconds. The percentage is an estimate based on a typical single-cell LiPo curve. A median filter rejects isolated voltage dips and spikes.
+
+After five minutes without input, the BLE link between the halves switches from 7.5 ms to 200 ms and both halves pause battery sampling. The first key press on the right may have to wait for the next connection event. Activity restores the 7.5 ms interval and triggers fresh readings.
+
+The tray keeps the last known values, including charging status. The first key press can reach the dongle before fresh readings arrive, so press another key a few seconds later to refresh the display. Flash both halves for this behavior.
 
 Install tray version 1.2 or newer before flashing both halves. Older apps can display charging levels above 100%. The dongle needs no update for this feature.
 

@@ -70,6 +70,8 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
     pub(crate) async fn run(mut self) {
         #[cfg(feature = "_ble")]
         clear_peripheral_battery_level();
+        #[cfg(feature = "_ble")]
+        let mut battery = crate::input_device::battery::Estimate::default();
 
         let mut conn_state = CONNECTION_STATE.load(Ordering::Acquire);
         // Send connection state once on start
@@ -102,7 +104,7 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
                     Event::Key(key_event) => KEY_EVENT_CHANNEL.send(key_event).await,
                     #[cfg(feature = "_ble")]
                     Event::Battery(val) => {
-                        update_peripheral_battery_from_adc(val);
+                        update_peripheral_battery_from_adc(&mut battery, val);
                     }
                     _ => {
                         if EVENT_CHANNEL.is_full() {
@@ -149,6 +151,13 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
                                     SplitDriverError::Disconnected => return,
                                     _ => error!("SplitDriver write error: {:?}", e),
                                 }
+                            }
+                        }
+                        ControllerEvent::Sleep(sleeping) => {
+                            if let Err(SplitDriverError::Disconnected) =
+                                self.transceiver.write(&SplitMessage::BatterySleep(sleeping)).await
+                            {
+                                return;
                             }
                         }
                         ControllerEvent::Layer(layer) => {

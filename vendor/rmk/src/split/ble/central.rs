@@ -18,6 +18,7 @@ use {
 
 use crate::ble::{SLEEPING_STATE, update_ble_phy, update_conn_params};
 use crate::channel::FLASH_CHANNEL;
+use crate::input_device::battery::BATTERY_SLEEP;
 #[cfg(feature = "storage")]
 use crate::split::ble::PeerAddress;
 use crate::split::driver::{PeripheralManager, SplitDriverError, SplitReader, SplitWriter};
@@ -315,6 +316,8 @@ async fn run_central_manager_task<
     update_ble_phy(stack, conn).await;
 
     info!("Updating connection parameters for peripheral");
+    SLEEPING_STATE.store(false, Ordering::Release);
+    BATTERY_SLEEP.signal(false);
     update_conn_params(stack, conn, &defaul_central_conn_param()).await;
 
     match select3(
@@ -446,6 +449,8 @@ impl<'a, 'b, 'c, C: Controller + ControllerCmdAsync<LeSetPhy>, P: PacketPool> Sp
                 debug!("Key activity detected from peripheral");
                 update_activity_time();
             }
+            // Periodic telemetry must neither reset the inactivity timer nor wake the split.
+            SplitMessage::Event(crate::event::Event::Battery(_) | crate::event::Event::ChargingState(_)) => {}
             SplitMessage::Event(_) => {
                 debug!("Event activity detected from peripheral");
                 update_activity_time();
@@ -555,30 +560,25 @@ async fn sleep_manager_task<
             // Timeout or received true from CENTRAL_SLEEP signal, enter sleep mode
             info!("Entering sleep mode");
 
-            // Connection parameters are different when central is broadcasting and connected to host
-            let conn_params = if CONNECTION_STATE.load(Ordering::Acquire) {
-                // Connected, the connection interval is 20ms
-                ConnectParams {
-                    min_connection_interval: Duration::from_millis(20),
-                    max_connection_interval: Duration::from_millis(20),
-                    max_latency: 200, // 4s
-                    supervision_timeout: Duration::from_secs(9),
-                    ..Default::default()
-                }
+            // At 200 ms, skipping 19 events allows 4 s between peripheral responses.
+            // The supervision timeout must exceed twice that span in both modes.
+            let (max_latency, supervision_timeout) = if CONNECTION_STATE.load(Ordering::Acquire) {
+                (19, Duration::from_secs(9))
             } else {
-                // Advertising ,the connection interval can be longer
-                ConnectParams {
-                    min_connection_interval: Duration::from_millis(200),
-                    max_connection_interval: Duration::from_millis(200),
-                    max_latency: 25, // 5s
-                    supervision_timeout: Duration::from_secs(11),
-                    ..Default::default()
-                }
+                (25, Duration::from_secs(11))
+            };
+            let conn_params = ConnectParams {
+                min_connection_interval: Duration::from_millis(200),
+                max_connection_interval: Duration::from_millis(200),
+                max_latency,
+                supervision_timeout,
+                ..Default::default()
             };
 
             // Update connection parameters
             update_conn_params(stack, conn, &conn_params).await;
             SLEEPING_STATE.store(true, Ordering::Release);
+            BATTERY_SLEEP.signal(true);
             #[cfg(feature = "controller")]
             send_controller_event(&mut controller_pub, ControllerEvent::Sleep(true));
         } else {
@@ -587,6 +587,7 @@ async fn sleep_manager_task<
             if !signal_value {
                 info!("Waking up from sleep mode due to activity");
                 SLEEPING_STATE.store(false, Ordering::Release);
+                BATTERY_SLEEP.signal(false);
                 #[cfg(feature = "controller")]
                 send_controller_event(&mut controller_pub, ControllerEvent::Sleep(false));
 

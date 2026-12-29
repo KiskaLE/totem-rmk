@@ -14,54 +14,18 @@ use crate::event::Event;
 use crate::input_device::ProcessResult;
 
 pub(crate) static BATTERY_UPDATE: Signal<crate::RawMutex, BatteryState> = Signal::new();
+pub(crate) static BATTERY_SLEEP: Signal<crate::RawMutex, bool> = Signal::new();
 
 const BATTERY_UNKNOWN: u8 = u8::MAX;
 const CHARGING: u8 = 0x80;
-// Carry the pin reading with every ADC sample, including after a split reconnect.
-const ADC_CHARGING: u16 = 0x8000;
-
-pub(crate) fn battery_sample(sample: u16, charging: bool) -> u16 {
-    if charging { sample | ADC_CHARGING } else { sample }
-}
-
-fn battery_report(sample: u16, measured: u32, total: u32) -> u8 {
-    let percent = battery_percent_from_adc_with_divider(sample & !ADC_CHARGING, measured, total);
-    if sample & ADC_CHARGING != 0 { percent | CHARGING } else { percent }
-}
+mod estimate;
+pub(crate) use estimate::{Estimate, battery_sample};
 
 static CENTRAL_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
 static PERIPHERAL_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
 static LAST_REPORTED_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
 static BATTERY_DIVIDER_MEASURED: AtomicU32 = AtomicU32::new(1);
 static BATTERY_DIVIDER_TOTAL: AtomicU32 = AtomicU32::new(1);
-
-fn battery_percent_from_adc_with_divider(val: u16, adc_divider_measured: u32, adc_divider_total: u32) -> u8 {
-    // Avoid overflow
-    let val = val as i32;
-
-    // According to nRF52840's datasheet, for single_ended saadc:
-    // val = v_adc * (gain / reference) * 2^(resolution)
-    //
-    // When using default setting, gain = 1/6, reference = 0.6v, resolution = 12bits, so:
-    // val = v_adc * 1137.8
-    //
-    // If the battery voltage range is 3.6v ~ 4.2v, the adc val range should be
-    // (4096 ~ 4755) * measured / total.
-    let mut measured = adc_divider_measured as i32;
-    let mut total = adc_divider_total as i32;
-    if 500 < val && val < 1000 {
-        // The adc value for vddh is vddh/5, so use the vddh divider automatically.
-        measured = 1;
-        total = 5;
-    }
-    if val > 4755_i32 * measured / total {
-        100_u8
-    } else if val < 4055_i32 * measured / total {
-        0_u8
-    } else {
-        ((val * total / measured - 4055) / 7) as u8
-    }
-}
 
 /// Tray protocol. Bit 7 means charging, bits 0..6 hold the percentage.
 pub fn battery_reports() -> [Option<u8>; 2] {
@@ -96,10 +60,10 @@ fn publish_merged_battery_level() {
     }
 }
 
-pub(crate) fn update_peripheral_battery_from_adc(val: u16) {
+pub(crate) fn update_peripheral_battery_from_adc(estimate: &mut Estimate, val: u16) {
     let measured = BATTERY_DIVIDER_MEASURED.load(Ordering::Acquire);
     let total = BATTERY_DIVIDER_TOTAL.load(Ordering::Acquire);
-    let level = battery_report(val, measured, total);
+    let level = estimate.report(val, measured, total, embassy_time::Instant::now().as_secs());
     PERIPHERAL_BATTERY_LEVEL.store(level, Ordering::Release);
     publish_merged_battery_level();
 }
@@ -194,6 +158,7 @@ pub struct BatteryProcessor<'a, const ROW: usize, const COL: usize, const NUM_LA
     adc_divider_total: u32,
     /// Current battery state
     battery_state: BatteryState,
+    estimate: Estimate,
     /// Publisher for controller channel
     #[cfg(feature = "controller")]
     controller_pub: ControllerPub,
@@ -215,6 +180,7 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
             adc_divider_measured,
             adc_divider_total,
             battery_state: BatteryState::NotAvailable,
+            estimate: Estimate::default(),
             #[cfg(feature = "controller")]
             controller_pub: unwrap!(CONTROLLER_CHANNEL.publisher()),
         }
@@ -233,7 +199,12 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                 #[cfg(feature = "_ble")]
                 {
                     if matches!(self.battery_state, BatteryState::Normal(_) | BatteryState::NotAvailable) {
-                        let report = battery_report(val, self.adc_divider_measured, self.adc_divider_total);
+                        let report = self.estimate.report(
+                            val,
+                            self.adc_divider_measured,
+                            self.adc_divider_total,
+                            embassy_time::Instant::now().as_secs(),
+                        );
 
                         // This processor handles the central/local half. Peripheral battery
                         // samples are merged separately by the split driver.

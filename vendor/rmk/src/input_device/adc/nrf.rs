@@ -56,7 +56,15 @@ impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> InputDevice for NrfAdc<'a
             self.saadc.sample(&mut self.buf[1]).await;
             self.active_instant = Instant::now();
         } else {
-            if let Some(light_sleep) = self.light_sleep {
+            if matches!(self.event_type.as_slice(), [AnalogEventType::Battery]) {
+                use crate::input_device::battery::BATTERY_SLEEP;
+                use embassy_futures::select::{Either, select};
+                // Only pause a dedicated battery ADC. A joystick must stay responsive.
+                let timer = embassy_time::Timer::after(self.polling_interval);
+                if let Either::First(true) = select(BATTERY_SLEEP.wait(), timer).await {
+                    while BATTERY_SLEEP.wait().await {}
+                }
+            } else if let Some(light_sleep) = self.light_sleep {
                 if self.adc_state == AdcState::LightSleep {
                     embassy_time::Timer::after(light_sleep).await;
                 } else {

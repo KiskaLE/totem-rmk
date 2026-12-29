@@ -72,6 +72,7 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
     /// If also receives split messages from the central through `SplitReader`.
     pub(crate) async fn run(&mut self) {
         CONNECTION_STATE.store(ConnectionState::Connected.into(), core::sync::atomic::Ordering::Release);
+        crate::input_device::battery::BATTERY_SLEEP.signal(false);
 
         #[cfg(feature = "controller")]
         let mut controller_pub = unwrap!(CONTROLLER_CHANNEL.publisher());
@@ -87,6 +88,9 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                 embassy_futures::select::Either3::First(m) => match m {
                     // Currently only handle the central state message
                     Ok(split_message) => match split_message {
+                        SplitMessage::BatterySleep(sleeping) => {
+                            crate::input_device::battery::BATTERY_SLEEP.signal(sleeping);
+                        }
                         SplitMessage::ConnectionState(state) => {
                             trace!("Received connection state update: {}", state);
                             CONNECTION_STATE.store(state, core::sync::atomic::Ordering::Release);
