@@ -20,7 +20,7 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyTitle("Totem Battery")]
 [assembly: AssemblyProduct("Totem Battery")]
 // The installer has the same version.
-[assembly: AssemblyVersion("1.1.0")]
+[assembly: AssemblyVersion("1.2.0")]
 
 namespace TotemTray
 {
@@ -160,13 +160,13 @@ namespace TotemTray
                 return;
             }
             shown = wanted;
-            icon.Text = text;
+            icon.Text = text.Length > 63 ? text.Split('\n')[0] : text;
             status.Text = text.Replace('\n', ' ');
 
             Icon previous = icon.Icon;
             int? left = battery == null ? null : battery.Left;
             int? right = battery == null ? null : battery.Right;
-            using (Bitmap bitmap = BatteryIcon.Draw(size, isLight ? Color.Black : Color.White, left, right))
+            using (Bitmap bitmap = BatteryIcon.Draw(size, isLight ? Color.Black : Color.White, battery ?? Battery.NoData))
             {
                 icon.Icon = Icon.FromHandle(bitmap.GetHicon());
             }
@@ -242,24 +242,28 @@ namespace TotemTray
         const int Low = 20;
 
         /// <summary>Two batteries next to each other, one for each half.</summary>
-        public static Bitmap Draw(int size, Color color, int? left, int? right)
+        public static Bitmap Draw(int size, Color color, Battery battery)
         {
             var bitmap = new Bitmap(size, size);
             using (Graphics graphics = Graphics.FromImage(bitmap))
             {
                 int gap = Math.Max(2, size / 8);
                 int width = (size - gap) / 2;
-                DrawBattery(graphics, new Rectangle(0, 0, width, size), color, left);
-                DrawBattery(graphics, new Rectangle(size - width, 0, width, size), color, right);
+                DrawBattery(graphics, new Rectangle(0, 0, width, size), color, battery.Left, battery.LeftCharging);
+                DrawBattery(graphics, new Rectangle(size - width, 0, width, size), color, battery.Right, battery.RightCharging);
             }
             return bitmap;
         }
 
-        static void DrawBattery(Graphics graphics, Rectangle area, Color color, int? level)
+        static void DrawBattery(Graphics graphics, Rectangle area, Color color, int? level, bool charging)
         {
             if (level == null)
             {
                 color = Color.FromArgb(110, color);
+            }
+            else if (charging)
+            {
+                color = color == Color.Black ? Color.FromArgb(0, 128, 65) : Color.FromArgb(65, 220, 130);
             }
             else if (level <= Low)
             {
@@ -296,13 +300,17 @@ namespace TotemTray
 
         /// <summary>Percent, or null if it is unknown.</summary>
         public readonly int? Left, Right;
+        public readonly bool LeftCharging, RightCharging;
         /// <summary>Without any data, it is the lowest possible time.</summary>
         public readonly DateTime Time;
 
         public Battery(byte left, byte right, DateTime time)
         {
-            Left = left == Unknown ? (int?)null : left;
-            Right = right == Unknown ? (int?)null : right;
+            // Both transports use bit 7 for charging. Unknown (0xff) also has that bit set.
+            Left = left == Unknown ? (int?)null : left & 0x7f;
+            Right = right == Unknown ? (int?)null : right & 0x7f;
+            LeftCharging = Left.HasValue && (left & 0x80) != 0;
+            RightCharging = Right.HasValue && (right & 0x80) != 0;
             Time = Left == null && Right == null ? DateTime.MinValue : time;
         }
 
@@ -317,7 +325,7 @@ namespace TotemTray
             {
                 return "no data yet";
             }
-            string text = "left " + Format(Left) + ", right " + Format(Right);
+            string text = "left " + Format(Left, LeftCharging) + ", right " + Format(Right, RightCharging);
             TimeSpan age = DateTime.UtcNow - Time;
             if (age.TotalDays >= 2)
             {
@@ -330,9 +338,9 @@ namespace TotemTray
             return text;
         }
 
-        static string Format(int? level)
+        static string Format(int? level, bool charging)
         {
-            return level == null ? "unknown" : level + "%";
+            return level == null ? "unknown" : level + "%" + (charging ? " charging" : "");
         }
     }
 

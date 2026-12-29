@@ -15,7 +15,7 @@ use crate::hid::{HidError, HidReaderTrait, HidWriterTrait};
 #[cfg(feature = "storage")]
 use crate::host::storage::{KeymapData, KeymapKey};
 use crate::host::via::keycode_convert::{from_via_keycode, to_via_keycode};
-use crate::input_device::battery::battery_levels;
+use crate::input_device::battery::battery_reports;
 use crate::keymap::KeyMap;
 use crate::state::ConnectionState;
 use crate::{CONNECTION_STATE, MACRO_SPACE_SIZE, boot};
@@ -218,7 +218,7 @@ impl<
             }
             ViaCommand::CustomGetValue => {
                 if report.output_data[1..3] == BATTERY_LEVELS {
-                    let levels = battery_levels().map(|level| level.unwrap_or(u8::MAX));
+                    let levels = battery_reports().map(|level| level.unwrap_or(u8::MAX));
                     report.input_data[3..5].copy_from_slice(&levels);
                 } else {
                     // backlight/rgblight/rgb matrix/led matrix/audio settings here

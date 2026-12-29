@@ -22,7 +22,7 @@ pub enum Event {
     Joystick([AxisEvent; 3]),
     /// An AxisEvent in a stream of events. The receiver should keep receiving events until it receives [`Event::Eos`] event.
     AxisEventStream(AxisEvent),
-    /// Battery percentage event
+    /// Battery ADC sample with the charging flag in bit 15
     Battery(u16),
     /// Charging state changed event, true means charging, false means not charging
     ChargingState(bool),

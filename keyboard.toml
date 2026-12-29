@@ -73,6 +73,10 @@ battery_adc_pin = "P0_31"
 adc_divider_measured = 510
 adc_divider_total = 1510
 
+[ble.charge_state]
+pin = "P0_17"
+low_active = true
+
 [ble.battery_adc_power]
 pin = "P0_14"
 low_active = true

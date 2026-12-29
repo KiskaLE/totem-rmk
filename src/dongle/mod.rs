@@ -14,7 +14,7 @@ use rmk::channel::LED_SIGNAL;
 use rmk::dongle::vial::{self, ANSWER, QUESTION};
 use rmk::dongle::{DongleCommand, DONGLE_CHANNEL};
 use rmk::hid::Report as HidReport;
-use rmk::input_device::battery::battery_levels;
+use rmk::input_device::battery::battery_reports;
 use rmk::types::led_indicator::LedIndicator;
 use totem_link::vial::Message;
 use totem_link::{Address, Aes128, Battery, Held, Key, Keyboard, Kind, Report};
@@ -152,7 +152,7 @@ where
     }
 
     async fn deliver(&mut self, report: &Report) {
-        let [left, right] = battery_levels();
+        let [left, right] = battery_reports();
         self.keyboard.set_battery(Battery { left, right });
         self.keyboard.deliver(&mut self.slots, report).await;
         self.reported = Instant::now();

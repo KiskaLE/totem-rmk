@@ -16,6 +16,18 @@ use crate::input_device::ProcessResult;
 pub(crate) static BATTERY_UPDATE: Signal<crate::RawMutex, BatteryState> = Signal::new();
 
 const BATTERY_UNKNOWN: u8 = u8::MAX;
+const CHARGING: u8 = 0x80;
+// Carry the pin reading with every ADC sample, including after a split reconnect.
+const ADC_CHARGING: u16 = 0x8000;
+
+pub(crate) fn battery_sample(sample: u16, charging: bool) -> u16 {
+    if charging { sample | ADC_CHARGING } else { sample }
+}
+
+fn battery_report(sample: u16, measured: u32, total: u32) -> u8 {
+    let percent = battery_percent_from_adc_with_divider(sample & !ADC_CHARGING, measured, total);
+    if sample & ADC_CHARGING != 0 { percent | CHARGING } else { percent }
+}
 
 static CENTRAL_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
 static PERIPHERAL_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
@@ -51,12 +63,16 @@ fn battery_percent_from_adc_with_divider(val: u16, adc_divider_measured: u32, ad
     }
 }
 
-/// Battery levels of the central and of the peripheral in percent, if they are known.
-pub fn battery_levels() -> [Option<u8>; 2] {
+/// Tray protocol. Bit 7 means charging, bits 0..6 hold the percentage.
+pub fn battery_reports() -> [Option<u8>; 2] {
     [&CENTRAL_BATTERY_LEVEL, &PERIPHERAL_BATTERY_LEVEL].map(|level| {
         let level = level.load(Ordering::Acquire);
         (level != BATTERY_UNKNOWN).then_some(level)
     })
+}
+
+pub fn battery_levels() -> [Option<u8>; 2] {
+    battery_reports().map(|report| report.map(|value| value & !CHARGING))
 }
 
 pub(crate) fn current_battery_percent() -> Option<u8> {
@@ -83,7 +99,7 @@ fn publish_merged_battery_level() {
 pub(crate) fn update_peripheral_battery_from_adc(val: u16) {
     let measured = BATTERY_DIVIDER_MEASURED.load(Ordering::Acquire);
     let total = BATTERY_DIVIDER_TOTAL.load(Ordering::Acquire);
-    let level = battery_percent_from_adc_with_divider(val, measured, total);
+    let level = battery_report(val, measured, total);
     PERIPHERAL_BATTERY_LEVEL.store(level, Ordering::Release);
     publish_merged_battery_level();
 }
@@ -204,10 +220,6 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
         }
     }
 
-    #[cfg(feature = "_ble")]
-    fn get_battery_percent(&self, val: u16) -> u8 {
-        battery_percent_from_adc_with_divider(val, self.adc_divider_measured, self.adc_divider_total)
-    }
 }
 
 impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_ENCODER: usize>
@@ -221,11 +233,11 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                 #[cfg(feature = "_ble")]
                 {
                     if matches!(self.battery_state, BatteryState::Normal(_) | BatteryState::NotAvailable) {
-                        let battery_percent = self.get_battery_percent(val);
+                        let report = battery_report(val, self.adc_divider_measured, self.adc_divider_total);
 
                         // This processor handles the central/local half. Peripheral battery
                         // samples are merged separately by the split driver.
-                        CENTRAL_BATTERY_LEVEL.store(battery_percent, Ordering::Release);
+                        CENTRAL_BATTERY_LEVEL.store(report, Ordering::Release);
 
                         #[cfg(feature = "controller")]
                         if let Some(level) = current_battery_percent() {
@@ -233,7 +245,7 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                         }
 
                         // Keep the local state for charging transitions and publish the merged value.
-                        self.battery_state = BatteryState::Normal(battery_percent);
+                        self.battery_state = BatteryState::Normal(report & !CHARGING);
                         publish_merged_battery_level();
                     }
                 }

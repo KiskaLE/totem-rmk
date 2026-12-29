@@ -45,6 +45,10 @@ The first build creates `dongle.key`, the secret that protects the link. Keep it
 
 A small program shows the battery of both halves in the notification area, over Bluetooth, over a USB cable and with the dongle. The left battery in the icon belongs to the left half. A battery turns red at 20 % and gray if its level is unknown. Point at the icon to see the numbers.
 
+A charging half turns green even below 20%, and the tooltip shows “charging” beside its percentage. Both halves sample the XIAO nRF52840 charge pin (P0.17, active low) with the battery voltage every 30 seconds. The indicator clears after charging stops and the next reading reaches the app.
+
+Install tray version 1.2 or newer before flashing both halves. Older apps can display charging levels above 100%. The dongle needs no update for this feature.
+
 Run `totem-tray.msi` to install or update the app for your Windows account. You don't need administrator rights.
 
 Windows hides new icons behind the arrow. Drag the icon to the taskbar to see it all the time, and turn on *Start with Windows* in its menu.

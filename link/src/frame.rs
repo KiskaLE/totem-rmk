@@ -68,7 +68,7 @@ pub const fn airtime_us(payload_len: usize) -> u32 {
     (1 + 5 + 1 + payload_len as u32 + 3) * 4
 }
 
-/// Charge of both halves in percent, unless it is unknown. The keyboard sends it
+/// Battery percentages with bit 7 set while charging (0xff means unknown). The keyboard sends them
 /// to the dongle with every report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battery {
