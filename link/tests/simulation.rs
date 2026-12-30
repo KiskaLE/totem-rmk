@@ -583,6 +583,27 @@ fn two_matrix_senders_keep_their_sessions_across_right_restart() {
 }
 
 #[test]
+fn sleeping_left_keeps_right_online_until_wake() {
+    use totem_link::matrix::{Matrix, SLEEP_INTERVAL_SECS};
+    let mut air = Simulation::new(427).air;
+    air.dongles[0].link = Dongle::new(Software, KEY.matrix(&Software, false), [1; 16]);
+    air.dongles[0].right = Some(Dongle::new(Software, KEY.matrix(&Software, true), [2; 16]));
+    let mut left = Keyboard::matrix(Software, KEY, false);
+    let mut right = Keyboard::matrix(Software, KEY, true);
+    let idle = Matrix::default().telemetry(true, [(0, 0); 2]);
+    assert!(run(left.deliver(&mut air, &idle)).unwrap());
+    air.now_us += SLEEP_INTERVAL_SECS * 1_000_000;
+    run(left.poll(&mut air)).unwrap();
+    air.now_us += SLEEP_INTERVAL_SECS * 1_000_000;
+    let mut held = Matrix::default();
+    held.set(0, 1, true);
+    assert!(run(right.deliver(&mut air, &held.report())).unwrap());
+    assert!(run(left.deliver(&mut air, &held.report())).unwrap());
+    assert_eq!(air.dongles[0].resets, 1);
+    assert!(!air.dongles[0].contact.recent(air.now_us + 3_100_000));
+}
+
+#[test]
 fn brief_loss_preserves_layout_and_held_keys_but_cold_return_requests_it_immediately() {
     use totem_link::matrix::{Matrix, REQUEST_CONFIG};
     let mut air = Simulation::new(427).air;
@@ -877,7 +898,7 @@ fn polls_only_while_vial_may_be_open() {
     simulation.finish_vial();
     let slow = frames(&mut simulation, 60);
     assert!((200..=300).contains(&slow), "{slow} frames a minute");
-    frames(&mut simulation, 600);
+    frames(&mut simulation, 6);
     assert_eq!(frames(&mut simulation, 3_600), 0);
 }
 

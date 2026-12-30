@@ -56,7 +56,8 @@ const fn write_timeout(kind: Kind) -> Duration {
 const VIAL_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// A feature report for `tray/TotemTray.cs`: the left half and the right half in percent (255 if
-/// it is unknown) and how many minutes ago it came (2 bytes).
+/// it is unknown) and how many minutes ago it came (2 bytes), then
+/// millivolts and age in seconds (two little-endian u16s per side).
 const BATTERY_DESCRIPTOR: &[u8] = &[
     0x06, 0xBA, 0xFF, // Usage Page (Vendor Defined)
     0x09, 0x01, // Usage (1)
@@ -65,7 +66,7 @@ const BATTERY_DESCRIPTOR: &[u8] = &[
     0x15, 0x00, //   Logical Minimum (0)
     0x26, 0xFF, 0x00, //   Logical Maximum (255)
     0x75, 0x08, //   Report Size (8)
-    0x95, 0x04, //   Report Count (4)
+    0x95, 0x0C, //   Report Count (12)
     0xB1, 0x02, //   Feature (Data, Variable, Absolute)
     0xC0, // End Collection
 ];
@@ -86,12 +87,41 @@ const VIAL_DESCRIPTOR: &[u8] = &[
     0xC0, // End Collection
 ];
 
-/// The last battery levels from the keyboard and when they came.
-static BATTERY: CriticalSectionMutex<Cell<Option<(Battery, Instant)>>> =
-    CriticalSectionMutex::new(Cell::new(None));
+#[derive(Clone, Copy)]
+struct Sample {
+    level: u8,
+    mv: u16,
+    age: u16,
+    received: Instant,
+}
 
-pub fn update_battery(battery: Battery) {
-    BATTERY.lock(|last| last.set(Some((battery, Instant::now()))));
+static BATTERY: CriticalSectionMutex<Cell<[Option<Sample>; 2]>> =
+    CriticalSectionMutex::new(Cell::new([None; 2]));
+
+pub fn update_battery(battery: Battery, readings: [(u16, u16); 2]) {
+    let received = Instant::now();
+    BATTERY.lock(|last| {
+        let mut samples = last.get();
+        for (i, level) in [battery.left, battery.right].into_iter().enumerate() {
+            let Some(level) = level else { continue };
+            let (mv, age) = readings[i];
+            // The left may relay an older right-hand measurement over BLE.
+            if let Some(old) = samples[i] {
+                if old.mv != 0
+                    && (mv == 0 || age as u64 > old.age as u64 + old.received.elapsed().as_secs())
+                {
+                    continue;
+                }
+            }
+            samples[i] = Some(Sample {
+                level,
+                mv,
+                age,
+                received,
+            });
+        }
+        last.set(samples);
+    });
 }
 
 static IS_ASLEEP: AtomicBool = AtomicBool::new(false);
@@ -290,12 +320,21 @@ impl RequestHandler for BatteryEvents {
         if id != ReportId::Feature(0) {
             return None;
         }
-        let (battery, received) = BATTERY
-            .lock(Cell::get)
-            .unwrap_or_else(|| (Battery::default(), Instant::now()));
-        let minutes = u16::try_from(received.elapsed().as_secs() / 60).unwrap_or(u16::MAX);
-        report[..2].copy_from_slice(&battery.to_bytes());
+        let report = report.get_mut(..12)?;
+        report.fill(0);
+        report[..2].fill(255);
+        let mut minutes = u16::MAX;
+        for (i, sample) in BATTERY.lock(Cell::get).into_iter().enumerate() {
+            let Some(sample) = sample else { continue };
+            let elapsed = sample.received.elapsed().as_secs();
+            minutes = minutes.min(u16::try_from(elapsed / 60).unwrap_or(u16::MAX));
+            let age = u16::try_from(elapsed + sample.age as u64).unwrap_or(u16::MAX);
+            report[i] = sample.level;
+            let offset = 4 + 4 * i;
+            report[offset..offset + 2].copy_from_slice(&sample.mv.to_le_bytes());
+            report[offset + 2..offset + 4].copy_from_slice(&age.to_le_bytes());
+        }
         report[2..4].copy_from_slice(&minutes.to_le_bytes());
-        Some(4)
+        Some(12)
     }
 }

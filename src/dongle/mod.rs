@@ -14,7 +14,7 @@ use rmk::{
         vial::{self, ANSWER, QUESTION},
         DongleCommand, Snapshot, DONGLE_CHANNEL, SNAPSHOT,
     },
-    input_device::battery::{battery_reports, Estimate},
+    input_device::battery::{battery_readings, battery_reports, Estimate},
     types::led_indicator::LedIndicator,
 };
 use totem_link::{
@@ -27,8 +27,7 @@ const KEY: Key = Key::from_hex(include_str!("../../dongle.key"));
 
 // Keep the fast slot path through a typing burst. Background polls alone
 // must not keep the high-frequency clock on between heartbeats.
-const TYPING_WINDOW: Duration = Duration::from_millis(250);
-const BACKGROUND_WINDOW: Duration = Duration::from_millis(15);
+const TYPING_WINDOW: Duration = Duration::from_millis(40);
 
 enum Event {
     Command(DongleCommand),
@@ -48,6 +47,7 @@ pub struct DongleLink<F> {
     snapshot: Option<Snapshot>,
     repeat: Instant,
     check: Instant,
+    sleeping: bool,
     rest: Instant,
     last_control: Option<u32>,
     battery: Estimate,
@@ -76,6 +76,7 @@ where
             snapshot: None,
             repeat: Instant::MAX,
             check: Instant::MAX,
+            sleeping: false,
             rest: Instant::MIN,
             last_control: None,
             battery: Estimate::default(),
@@ -93,10 +94,13 @@ where
             let event = self.next().await;
             let check_config = matches!(
                 event,
-                Event::Poll | Event::Repeat | Event::Command(DongleCommand::Key(_))
+                Event::Poll
+                    | Event::Repeat
+                    | Event::Command(DongleCommand::Key(_) | DongleCommand::Sleep(_))
             );
             match event {
                 Event::Command(DongleCommand::Stop) => {
+                    self.sleeping = false;
                     if self.held != Matrix::default() {
                         self.held = Matrix::default();
                         self.send().await;
@@ -112,10 +116,32 @@ where
                 }
                 Event::Command(DongleCommand::Key(event)) => {
                     if let Some((row, col, pressed)) = event.matrix_key() {
+                        if self.sleeping {
+                            self.sleeping = false;
+                            self.check = Instant::now();
+                        }
                         self.held.set(row, col, pressed);
                         self.send().await;
                         self.rest = Instant::now() + TYPING_WINDOW;
                     }
+                }
+                Event::Command(DongleCommand::Sleep(sleeping)) => {
+                    if self.snapshot.is_none()
+                        || !self.keyboard.is_connected()
+                        || self.sleeping == sleeping
+                        || self.held != Matrix::default()
+                    {
+                        continue;
+                    }
+                    // The receiver normally expires left contact after 3 s.
+                    // Announce the slower cadence before skipping any polls.
+                    self.sleeping = sleeping;
+                    self.send().await;
+                    self.check = if sleeping {
+                        Instant::now() + Duration::from_secs(matrix::SLEEP_INTERVAL_SECS)
+                    } else {
+                        Instant::now()
+                    };
                 }
                 Event::Command(DongleCommand::Probe) => {
                     if self.snapshot.is_some() && self.check == Instant::MAX {
@@ -168,7 +194,12 @@ where
                             });
                         }
                     }
-                    self.check = Instant::now() + Duration::from_secs(1);
+                    self.check = Instant::now()
+                        + Duration::from_secs(if self.sleeping {
+                            matrix::SLEEP_INTERVAL_SECS
+                        } else {
+                            1
+                        });
                 }
                 Event::Rest => {
                     self.slots.rest().await;
@@ -177,6 +208,7 @@ where
             }
             if !self.right && self.snapshot.is_some() {
                 if !self.keyboard.is_connected() {
+                    self.sleeping = false;
                     dongle::READY.signal(false);
                     self.check = Instant::MAX;
                     self.held = Matrix::default();
@@ -188,7 +220,9 @@ where
                     LED_SIGNAL.signal(LedIndicator::from_bits(self.keyboard.leds() & 31));
                 }
             }
-            self.rest = self.rest.max(Instant::now() + BACKGROUND_WINDOW);
+            if Instant::now() >= self.rest && !self.slots.is_resting() {
+                self.slots.rest().await;
+            }
         }
     }
 
@@ -209,7 +243,10 @@ where
             Timer::after_millis(3).await;
             if !self
                 .keyboard
-                .deliver(&mut self.slots, &self.held.report())
+                .deliver(
+                    &mut self.slots,
+                    &self.held.telemetry(self.sleeping, [(0, 0); 2]),
+                )
                 .await
             {
                 break;
@@ -234,10 +271,14 @@ where
             let [left, right] = battery_reports();
             Battery { left, right }
         };
+        let readings = if self.right {
+            [(0, 0), self.battery.reading(Instant::now().as_secs())]
+        } else {
+            battery_readings()
+        };
+        let report = self.held.telemetry(self.sleeping, readings);
         self.keyboard.set_battery(battery);
-        self.keyboard
-            .deliver(&mut self.slots, &self.held.report())
-            .await;
+        self.keyboard.deliver(&mut self.slots, &report).await;
         self.repeat = if self.held == Matrix::default() {
             Instant::MAX
         } else {

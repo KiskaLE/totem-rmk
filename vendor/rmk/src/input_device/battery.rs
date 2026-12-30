@@ -1,4 +1,5 @@
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
+use embassy_sync::blocking_mutex::Mutex;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use embassy_sync::signal::Signal;
@@ -28,6 +29,23 @@ static PERIPHERAL_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
 static LAST_REPORTED_BATTERY_LEVEL: AtomicU8 = AtomicU8::new(BATTERY_UNKNOWN);
 static BATTERY_DIVIDER_MEASURED: AtomicU32 = AtomicU32::new(1);
 static BATTERY_DIVIDER_TOTAL: AtomicU32 = AtomicU32::new(1);
+static READINGS: Mutex<crate::RawMutex, Cell<[(u16, u64); 2]>> = Mutex::new(Cell::new([(0, 0); 2]));
+
+fn record(side: usize, mv: u16, seconds: u64) {
+    READINGS.lock(|cell| {
+        let mut values = cell.get();
+        values[side] = (mv, seconds);
+        cell.set(values);
+    });
+}
+
+/// Millivolts and seconds since each half's last ADC update. Zero mV means unknown.
+pub fn battery_readings() -> [(u16, u16); 2] {
+    let now = embassy_time::Instant::now().as_secs();
+    READINGS.lock(Cell::get).map(|(mv, time)| {
+        (mv, now.saturating_sub(time).min(u16::MAX as u64) as u16)
+    })
+}
 
 /// Tray protocol. Bit 7 means charging, bits 0..6 hold the percentage.
 pub fn battery_reports() -> [Option<u8>; 2] {
@@ -65,12 +83,15 @@ fn publish_merged_battery_level() {
 pub(crate) fn update_peripheral_battery_from_adc(estimate: &mut Estimate, val: u16) {
     let measured = BATTERY_DIVIDER_MEASURED.load(Ordering::Acquire);
     let total = BATTERY_DIVIDER_TOTAL.load(Ordering::Acquire);
-    let level = estimate.report(val, measured, total, embassy_time::Instant::now().as_secs());
+    let now = embassy_time::Instant::now().as_secs();
+    let level = estimate.report(val, measured, total, now);
+    record(1, estimate.reading(now).0, now);
     PERIPHERAL_BATTERY_LEVEL.store(level, Ordering::Release);
     publish_merged_battery_level();
 }
 
 pub(crate) fn clear_peripheral_battery_level() {
+    record(1, 0, 0);
     PERIPHERAL_BATTERY_LEVEL.store(BATTERY_UNKNOWN, Ordering::Release);
     publish_merged_battery_level();
 }
@@ -201,12 +222,14 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                 #[cfg(feature = "_ble")]
                 {
                     if matches!(self.battery_state, BatteryState::Normal(_) | BatteryState::NotAvailable) {
+                        let now = embassy_time::Instant::now().as_secs();
                         let report = self.estimate.report(
                             val,
                             self.adc_divider_measured,
                             self.adc_divider_total,
-                            embassy_time::Instant::now().as_secs(),
+                            now,
                         );
+                        record(0, self.estimate.reading(now).0, now);
 
                         // This processor handles the central/local half. Peripheral battery
                         // samples are merged separately by the split driver.
@@ -239,6 +262,7 @@ impl<'a, const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_E
                         // Then wait for the `Event::Battery` to update the battery level to real value
                         self.battery_state = BatteryState::NotAvailable;
                         CENTRAL_BATTERY_LEVEL.store(BATTERY_UNKNOWN, Ordering::Release);
+                        record(0, 0, 0);
                         publish_merged_battery_level();
                     }
                 }

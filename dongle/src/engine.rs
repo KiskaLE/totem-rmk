@@ -16,10 +16,7 @@ use rmk::{
     keymap::KeyMap,
     types::action::KeyAction,
 };
-use totem_link::{
-    matrix::{Matrix, Staging, CONTROL, INTERNAL, REQUEST_CONFIG},
-    Battery,
-};
+use totem_link::matrix::{Matrix, Staging, CONTROL, INTERNAL, REQUEST_CONFIG};
 
 type Map<'a> = KeyMap<'a, 4, 10, 5, 0>;
 
@@ -55,7 +52,6 @@ async fn input(map: &RefCell<Map<'_>>, mut led: Output<'static>) {
     let mut pending = heapless::Deque::<(bool, Matrix), 32>::new();
     let mut states = [Matrix::default(); 2];
     let mut expires = [Instant::MAX; 2];
-    let mut battery = Battery::default();
     loop {
         let deadline = *expires.iter().min().unwrap();
         let event = if deadline == Instant::MAX {
@@ -92,13 +88,7 @@ async fn input(map: &RefCell<Map<'_>>, mut led: Output<'static>) {
                 let Some(next) = Matrix::read(received.report) else {
                     continue;
                 };
-                if let Some(level) = received.battery.right {
-                    battery.right = Some(level);
-                }
-                if !right {
-                    battery.left = received.battery.left;
-                }
-                usb::update_battery(battery);
+                usb::update_battery(received.battery, Matrix::readings(received.report));
                 if !ready {
                     if pending.is_full() {
                         pending.clear();

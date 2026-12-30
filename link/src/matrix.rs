@@ -12,15 +12,25 @@ pub const CONTROL: u32 = 1 << 30;
 const END: u32 = 1 << 29;
 pub const CAPACITY: usize = 8192;
 
-/// The left sends a heartbeat every second. A radio session can change
-/// after just two missed slots, long before this receiver loses contact.
+pub const SLEEP_INTERVAL_SECS: u64 = 15;
+const SLEEP: u8 = 0x80;
+
+/// Only an authenticated idle report permits long gaps between heartbeats.
 #[derive(Default)]
-pub struct LeftContact(Option<u64>);
+pub struct LeftContact {
+    last: Option<u64>,
+    sleeping: bool,
+}
 
 impl LeftContact {
     pub fn recent(&self, now_us: u64) -> bool {
-        self.0
-            .is_some_and(|last| now_us.saturating_sub(last) <= 3_000_000)
+        let timeout = if self.sleeping {
+            SLEEP_INTERVAL_SECS + 3
+        } else {
+            3
+        };
+        self.last
+            .is_some_and(|last| now_us.saturating_sub(last) <= timeout * 1_000_000)
     }
 
     /// Return whether the input engine needs a cold start. Announce it in
@@ -44,7 +54,14 @@ impl LeftContact {
         let handled = link.handle(frame, status, room, if cold { None } else { question });
         let reset = cold && handled.authenticated;
         if handled.authenticated {
-            self.0 = Some(now_us);
+            self.last = Some(now_us);
+            if cold {
+                self.sleeping = false;
+            }
+            if let Some(packet) = handled.received {
+                self.sleeping = packet.report.data[2] & SLEEP != 0
+                    && Matrix::read(packet.report) == Some(Matrix::default());
+            }
         }
         (handled, reset)
     }
@@ -77,10 +94,40 @@ impl Matrix {
             data,
         }
     }
+    /// Use the spare bytes of the matrix instead of lengthening every radio
+    /// packet. Each side has 12 bits for mV above 1 V and 8 for sample age.
+    pub fn telemetry(self, sleeping: bool, readings: [(u16, u16); 2]) -> Report {
+        let mut report = self.report();
+        if sleeping && self == Self::default() {
+            report.data[2] |= SLEEP;
+        }
+        for (i, (mv, age)) in readings.into_iter().enumerate() {
+            if (1001..=5095).contains(&mv) && age < 255 {
+                let value = mv - 1000;
+                report.data[3] |= ((value >> 8) as u8) << (4 * i);
+                report.data[4 + i] = value as u8;
+                report.data[6 + i] = age as u8;
+            }
+        }
+        report
+    }
+
+    pub fn readings(report: Report) -> [(u16, u16); 2] {
+        let d = report.data;
+        [0, 1].map(|i| {
+            let value = u16::from_le_bytes([d[4 + i], (d[3] >> (4 * i)) & 15]);
+            if value == 0 {
+                (0, 0)
+            } else {
+                (value + 1000, d[6 + i] as u16)
+            }
+        })
+    }
+
     pub fn read(report: Report) -> Option<Self> {
-        let bits = u32::from_le_bytes(report.data[..4].try_into().ok()?);
-        (report.kind == Kind::Keyboard && bits < (1 << 20) && report.data[4..] == [0; 4])
-            .then_some(Self(bits))
+        let [a, b, c, ..] = report.data;
+        let bits = u32::from_le_bytes([a, b, c & !SLEEP, 0]);
+        (report.kind == Kind::Keyboard && bits < (1 << 20)).then_some(Self(bits))
     }
     pub fn changes(
         &mut self,
@@ -154,6 +201,19 @@ impl Staging {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn telemetry_preserves_keys_and_drops_stale_readings() {
+        let mut held = Matrix::default();
+        held.set(3, 4, true);
+        let readings = [(4187, 0), (3632, 254)];
+        let report = held.telemetry(true, readings);
+        assert_eq!(report.data[2] & SLEEP, 0);
+        assert_eq!(Matrix::read(report), Some(held));
+        assert_eq!(Matrix::readings(report), readings);
+        let idle = Matrix::default().telemetry(true, [(3800, 255), (0, 0)]);
+        assert_eq!(Matrix::readings(idle), [(0, 0); 2]);
+        assert_eq!(Matrix::read(idle), Some(Matrix::default()));
+    }
     #[test]
     fn both_sides_and_release() {
         let mut left = Matrix::default();

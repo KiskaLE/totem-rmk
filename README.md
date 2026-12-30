@@ -21,7 +21,9 @@ This branch uses a Seeed Studio XIAO nRF52840 as a USB receiver. In dongle mode 
 
 Flash all three boards from the same build. The previous HID relay firmware is incompatible. The left half owns the persistent layout and Vial settings. On activation it sends a complete snapshot to RAM on the receiver. This includes all five layers, hand positions, macros, combos, tap dances and timing settings. The receiver checks the format and dimensions and decodes the complete update before installing it. A replacement receiver needs the same firmware and shared key. The BLE profiles stay on the keyboard.
 
-The halves keep a 200 ms BLE control link in direct mode. The left checks the receiver once a second for control commands and Vial requests. If the receiver disappears, the halves return to local key processing so the Bluetooth selection keys still work. Select a Bluetooth profile to connect without a dongle. To reconnect a previously absent receiver in dongle mode, press and release a harmless key such as Shift and wait for the red LED to turn off. That first press may only trigger synchronization.
+The halves keep a 200 ms BLE control link in direct mode. The left checks the receiver once a second while active. After five minutes without input it announces sleep and checks every 15 seconds. The receiver accepts right-hand input throughout this longer interval. Key changes transmit immediately on either half. The sender keeps the crystal running for 40 ms after a key change. Background checks alone release it as soon as the slot finishes.
+
+If the receiver disappears, the halves return to local key processing so the Bluetooth selection keys still work. Select a Bluetooth profile to connect without a dongle. To reconnect a previously absent receiver in dongle mode, press and release a harmless key such as Shift and wait for the red LED to turn off. That first press may only trigger synchronization.
 
 These keys select the connection, and the keyboard remembers it:
 
@@ -37,7 +39,7 @@ The red LED stays on until the first configuration has been installed.
 
 Vial requests through the dongle go to the left half. Configuration writes trigger a fresh snapshot after a short delay to group consecutive edits. The receiver keeps no persistent copy. The initial Vial request can take up to a polling interval. The Vial matrix tester on the left cannot see right-hand presses that travel directly to the receiver.
 
-Vial also works over a USB cable, even if the dongle is selected, and over Bluetooth.
+Wake the keyboard before opening Vial to avoid waiting up to 15 seconds for the first check. Frequent polling stops 65 seconds after the last request. Vial also works over a USB cable, even if the dongle is selected, and over Bluetooth.
 
 The first build creates `dongle.key`, the secret shared by the three boards. Keep it private and retain it across builds. All three firmware images contain it. Do not publish them.
 
@@ -54,11 +56,21 @@ The first build creates `dongle.key`, the secret shared by the three boards. Kee
 
 A small program shows the battery of both halves in the notification area, over Bluetooth, over a USB cable and with the dongle. The left battery in the icon belongs to the left half. A battery turns red at 20 % and gray if its level is unknown. Point at the icon to see the numbers.
 
-A charging half turns green even below 20%, and the tooltip shows “charging” beside its percentage. While active, both halves sample the XIAO nRF52840 charge pin (P0.17, active low) with the battery voltage every 30 seconds. The percentage is an estimate based on a typical single-cell LiPo curve. A median filter rejects isolated voltage dips and spikes.
+A charging half turns green even below 20%, and the tooltip shows “charging” beside its percentage. The tooltip also shows the approximate age of each reading (seconds, minutes or hours, capped at 18h+). Right-click the icon and enable *Show voltage* to see millivolts for each half. This setting defaults to off, persists across restarts and leaves CSV logging unchanged.
+
+Enable *Show estimated time left* to see an estimate for each half in the tooltip. It ships disabled and works independently of voltage display and CSV logging. It needs firmware that reports sample ages. While enabled, the app saves at most one percentage per half every 30 minutes for up to seven days in the current user's registry. Turning it off clears the history.
+
+The tooltip shows *learning* until there are at least six samples spanning four hours and a sustained drop of five percentage points. The estimate projects the measured trend to zero, including breaks between uses. Charging or a ten-point rise resets that half's history. Estimates disappear during charging and after 15 minutes without fresh measurements. Changes in usage or voltage under load can affect the estimate.
+
+While active, both halves sample the XIAO nRF52840 charge pin (P0.17, active low) with the battery voltage every 30 seconds. Each voltage reading averages eight ADC conversions. The percentage uses a three-sample median, exponential smoothing and a two-point threshold to limit jitter. Charging transitions and long sleep reset the filter. The LiPo curve is approximate.
 
 After five minutes without input, both halves pause battery sampling. In Bluetooth and wired modes the BLE interval between halves also changes from 7.5 ms to 200 ms. Activity restores the active interval and triggers fresh readings. In direct mode the BLE control link stays at 200 ms.
 
-The tray keeps the last known values, including charging status. The first key press can reach the dongle before fresh readings arrive, so press another key a few seconds later to refresh the display. Flash both halves for this behavior.
+The tray keeps the last known values, including charging status. The first key press can reach the dongle before fresh readings arrive, so press another key on the left a few seconds later to refresh both readings. Update all three boards and the tray app together.
+
+Right-click the icon and select *Log battery to CSV* to append new samples to %LOCALAPPDATA%\TotemTray\battery.csv until unchecked or the app exits. The file records estimated UTC sample time, source, side, mV, percentage and charging status. Logging uses existing reports without extra radio requests. The dongle receives measurements with matrix reports. A long idle period leaves gaps in the log.
+
+For a comparison, use the same firmware, similar starting voltage and equal periods of typing or idle time on Bluetooth and the dongle. Compare each half separately after equal rest times off the charger. Voltage alone cannot establish current draw or runtime.
 
 Install tray version 1.2 or newer. Older apps can display charging levels above 100%.
 

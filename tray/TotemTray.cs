@@ -4,6 +4,7 @@
 // `build.cmd` compiles it with the compiler that is a part of Windows (C# 5).
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -20,7 +21,7 @@ using Microsoft.Win32.SafeHandles;
 [assembly: AssemblyTitle("Totem Battery")]
 [assembly: AssemblyProduct("Totem Battery")]
 // The installer has the same version.
-[assembly: AssemblyVersion("1.2.0")]
+[assembly: AssemblyVersion("1.4.0")]
 
 namespace TotemTray
 {
@@ -92,13 +93,45 @@ namespace TotemTray
         readonly MenuItem autostart = new MenuItem("Start with Windows");
         const string Settings = @"HKEY_CURRENT_USER\Software\TotemTray";
         readonly LowBatteryAlert alert = new LowBatteryAlert();
+        readonly MenuItem log = new MenuItem("Log battery to CSV");
+        readonly MenuItem voltage = new MenuItem("Show voltage");
+        readonly MenuItem remaining = new MenuItem("Show estimated time left");
+        readonly Discharge[] trends = { new Discharge(), new Discharge() };
+        static readonly string[] TrendKeys = { "LeftDischarge", "RightDischarge" };
+        Battery latest;
+        readonly BatteryLog history = new BatteryLog();
         string shown;
 
         public Tray(WaitHandle quit)
         {
             autostart.Click += delegate { ToggleAutostart(Application.ExecutablePath); };
             var exit = new MenuItem("Exit", delegate { ExitThread(); });
-            icon.ContextMenu = new ContextMenu(new[] { status, new MenuItem("-"), AlertMenu(), autostart, exit });
+            log.Click += delegate { log.Checked = !log.Checked; };
+            voltage.Checked = Equals(Registry.GetValue(Settings, "ShowVoltage", 0), 1);
+            voltage.Click += delegate {
+                voltage.Checked = !voltage.Checked;
+                Registry.SetValue(Settings, "ShowVoltage", voltage.Checked ? 1 : 0);
+                UpdateText();
+            };
+            remaining.Checked = Equals(Registry.GetValue(Settings, "ShowTimeLeft", 0), 1);
+            if (remaining.Checked)
+                for (int i = 0; i < trends.Length; i++)
+                    trends[i].Restore(Registry.GetValue(Settings, TrendKeys[i], null) as string[]);
+            remaining.Click += delegate {
+                remaining.Checked = !remaining.Checked;
+                Registry.SetValue(Settings, "ShowTimeLeft", remaining.Checked ? 1 : 0);
+                if (!remaining.Checked)
+                {
+                    using (var key = Registry.CurrentUser.CreateSubKey(@"Software\TotemTray"))
+                        for (int i = 0; i < trends.Length; i++)
+                        {
+                            trends[i] = new Discharge();
+                            key.DeleteValue(TrendKeys[i], false);
+                        }
+                }
+                UpdateText();
+            };
+            icon.ContextMenu = new ContextMenu(new[] { status, new MenuItem("-"), voltage, remaining, AlertMenu(), log, autostart, exit });
             icon.ContextMenu.Popup += delegate { autostart.Checked = IsStartedWithWindows(Application.ExecutablePath); };
 
             timer.Tick += delegate { Update(); };
@@ -148,20 +181,51 @@ namespace TotemTray
             timer.Start();
         }
 
+        void UpdateText()
+        {
+            string[] estimates = null;
+            if (remaining.Checked && latest != null)
+            {
+                estimates = new string[2];
+                DateTime now = DateTime.UtcNow;
+                for (int i = 0; i < trends.Length; i++)
+                {
+                    var trend = trends[i];
+                    if (trend.Observe(latest, i, now))
+                        Registry.SetValue(Settings, TrendKeys[i], trend.Save(), RegistryValueKind.MultiString);
+                    estimates[i] = trend.Estimate(latest, i, now);
+                }
+            }
+            string detail = latest == null ? "not connected" : latest.ToString(voltage.Checked, estimates);
+            string text = "Totem: " + detail;
+            // WinForms limits NotifyIcon.Text to 63 characters. Keep both halves.
+            icon.Text = text.Length <= 63 ? text : detail;
+            status.Text = text.Replace('\n', ' ');
+        }
+
         void Show(Battery battery)
         {
-            string text = "Totem: " + (battery == null ? "not connected" : battery.ToString());
+            if (log.Checked && battery != null)
+            {
+                try { history.Append(battery); }
+                catch (Exception ex)
+                {
+                    if (!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                    log.Checked = false;
+                    icon.ShowBalloonTip(10000, "Totem: CSV logging stopped", ex.Message, ToolTipIcon.Warning);
+                }
+            }
+            latest = battery;
+            UpdateText();
             int size = SystemInformation.SmallIconSize.Width;
             bool isLight = Equals(Registry.GetValue(@"HKEY_CURRENT_USER\" + ThemeKey, "SystemUsesLightTheme", 0), 1);
 
-            string wanted = text + size + isLight;
+            string wanted = status.Text + size + isLight;
             if (wanted == shown)
             {
                 return;
             }
             shown = wanted;
-            icon.Text = text.Length > 63 ? text.Split('\n')[0] : text;
-            status.Text = text.Replace('\n', ' ');
 
             Icon previous = icon.Icon;
             int? left = battery == null ? null : battery.Left;
@@ -176,7 +240,7 @@ namespace TotemTray
                 DestroyIcon(previous.Handle);
             }
             if (alert.Check(left, right))
-                icon.ShowBalloonTip(10000, "Totem: Low battery", battery.ToString(), ToolTipIcon.Warning);
+                icon.ShowBalloonTip(10000, "Totem: Low battery", battery.ToString(voltage.Checked), ToolTipIcon.Warning);
         }
 
         static string Command(string program)
@@ -293,6 +357,134 @@ namespace TotemTray
         }
     }
 
+    // Sample by elapsed time, not keystrokes or tray refreshes. Each half has
+    // its own discharge history because they can be charged independently.
+    sealed class Discharge
+    {
+        struct Point
+        {
+            public DateTime Time;
+            public int Level;
+        }
+
+        readonly List<Point> points = new List<Point>();
+
+        public string[] Save()
+        {
+            return points.Select(p => p.Time.Ticks + "," + p.Level).ToArray();
+        }
+
+        public void Restore(string[] saved)
+        {
+            points.Clear();
+            if (saved == null || saved.Length > 337) return;
+            foreach (string row in saved)
+            {
+                string[] fields = row.Split(',');
+                long ticks;
+                int level;
+                if (fields.Length != 2 || !long.TryParse(fields[0], out ticks) || ticks <= 0 ||
+                    ticks > DateTime.MaxValue.Ticks || !int.TryParse(fields[1], out level) ||
+                    level < 0 || level > 100 || (points.Count > 0 && ticks <= points.Last().Time.Ticks))
+                {
+                    points.Clear();
+                    return;
+                }
+                points.Add(new Point { Time = new DateTime(ticks, DateTimeKind.Utc), Level = level });
+            }
+        }
+
+        static bool Fresh(Battery b, int side, DateTime now)
+        {
+            var age = now - b.SampleTime[side];
+            return b.Mv[side] != 0 && !b.Saturated[side] && age >= TimeSpan.Zero && age <= TimeSpan.FromMinutes(15);
+        }
+
+        public bool Observe(Battery b, int side, DateTime now)
+        {
+            if (!Fresh(b, side, now)) return false;
+            var time = b.SampleTime[side];
+            int level = (side == 0 ? b.Left : b.Right).Value;
+            if (level > 100) return false;
+            if (points.Count > 0 && points.Last().Time > now) points.Clear();
+            if (points.Count > 0 && time <= points.Last().Time) return false;
+            if (side == 0 ? b.LeftCharging : b.RightCharging)
+            {
+                if (points.Count == 0) return false;
+                points.Clear();
+                return true;
+            }
+            // A large rise can indicate a charge while the app was closed.
+            if (points.Count > 0 && level >= points.Last().Level + 10) points.Clear();
+            if (points.Count > 0 && time - points.Last().Time < TimeSpan.FromMinutes(30)) return false;
+            points.RemoveAll(p => time - p.Time > TimeSpan.FromDays(7));
+            points.Add(new Point { Time = time, Level = level });
+            return true;
+        }
+
+        public string Estimate(Battery b, int side, DateTime now)
+        {
+            if (!Fresh(b, side, now) || (side == 0 ? b.LeftCharging : b.RightCharging)) return null;
+            int level = (side == 0 ? b.Left : b.Right).Value;
+            if (level == 0) return "<1h left";
+            if (points.Count < 6 || points.Last().Time - points[0].Time < TimeSpan.FromHours(4))
+                return "learning";
+
+            // Require a sustained decline before fitting percentage against
+            // elapsed hours. A single dip at either end cannot start a forecast.
+            int start = points.Take(3).Select(p => p.Level).OrderBy(x => x).ElementAt(1);
+            int end = points.Skip(points.Count - 3).Select(p => p.Level).OrderBy(x => x).ElementAt(1);
+            if (start - end < 5) return "learning";
+            DateTime origin = points[0].Time;
+            double mean = points.Average(p => (p.Time - origin).TotalHours);
+            double sum = 0, variance = 0;
+            foreach (var p in points)
+            {
+                double x = (p.Time - origin).TotalHours - mean;
+                sum += x * p.Level;
+                variance += x * x;
+            }
+            if (sum >= 0) return "learning";
+            double hours = level * variance / -sum;
+            if (hours < 1) return "<1h left";
+            if (hours < 48) return "~" + Math.Round(hours) + "h left";
+            if (hours >= 2400) return ">99d left";
+            return "~" + Math.Round(hours / 24) + "d left";
+        }
+    }
+
+    sealed class BatteryLog
+    {
+        readonly DateTime[] last = new DateTime[2];
+        readonly string file;
+
+        public BatteryLog(string path = null)
+        {
+            file = path ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                        "TotemTray", "battery.csv");
+        }
+
+        public void Append(Battery b)
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                DateTime sample = b.SampleTime[i];
+                // Timestamps reconstructed from whole seconds can differ by one second.
+                if (sample <= last[i].AddSeconds(2) || b.Saturated[i]) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                using (var writer = new StreamWriter(file, true))
+                {
+                    if (writer.BaseStream.Length == 0)
+                        writer.WriteLine("sample_utc,source,side,mV,percent,charging");
+                    writer.WriteLine("{0:yyyy-MM-ddTHH:mm:ssZ},{1},{2},{3},{4},{5}",
+                        sample, b.Source, i == 0 ? "left" : "right", b.Mv[i],
+                        i == 0 ? b.Left : b.Right, i == 0 ? b.LeftCharging : b.RightCharging);
+                }
+                last[i] = sample;
+            }
+        }
+    }
+
     class Battery
     {
         const byte Unknown = 255;
@@ -303,8 +495,12 @@ namespace TotemTray
         public readonly bool LeftCharging, RightCharging;
         /// <summary>Without any data, it is the lowest possible time.</summary>
         public readonly DateTime Time;
+        public readonly int[] Mv = new int[2];
+        public readonly DateTime[] SampleTime = new DateTime[2];
+        public readonly bool[] Saturated = new bool[2];
+        public readonly string Source;
 
-        public Battery(byte left, byte right, DateTime time)
+        public Battery(byte left, byte right, DateTime time, byte[] data = null, int offset = 0, string source = null)
         {
             // Both transports use bit 7 for charging. Unknown (0xff) also has that bit set.
             Left = left == Unknown ? (int?)null : left & 0x7f;
@@ -312,6 +508,17 @@ namespace TotemTray
             LeftCharging = Left.HasValue && (left & 0x80) != 0;
             RightCharging = Right.HasValue && (right & 0x80) != 0;
             Time = Left == null && Right == null ? DateTime.MinValue : time;
+            Source = source;
+            DateTime now = DateTime.UtcNow;
+            for (int i = 0; i < 2 && data != null && offset + 4 <= data.Length; i++, offset += 4)
+            {
+                int mv = BitConverter.ToUInt16(data, offset);
+                if (mv < 1000 || mv > 5095 || (i == 0 ? Left : Right) == null) continue;
+                int seconds = BitConverter.ToUInt16(data, offset + 2);
+                Mv[i] = mv;
+                Saturated[i] = seconds == ushort.MaxValue;
+                SampleTime[i] = now.AddSeconds(-seconds);
+            }
         }
 
         public bool IsComplete
@@ -321,10 +528,18 @@ namespace TotemTray
 
         public override string ToString()
         {
+            return ToString(false);
+        }
+
+        public string ToString(bool showVoltage, string[] estimates = null)
+        {
             if (Left == null && Right == null)
             {
                 return "no data yet";
             }
+            if (Mv[0] != 0 || Mv[1] != 0)
+                return "L " + Detail(0, Left, LeftCharging, showVoltage, estimates) +
+                       "\nR " + Detail(1, Right, RightCharging, showVoltage, estimates);
             string text = "left " + Format(Left, LeftCharging) + ", right " + Format(Right, RightCharging);
             TimeSpan age = DateTime.UtcNow - Time;
             if (age.TotalDays >= 2)
@@ -336,6 +551,16 @@ namespace TotemTray
                 text += "\n" + (int)age.TotalHours + " h ago";
             }
             return text;
+        }
+
+        string Detail(int i, int? level, bool charging, bool showVoltage, string[] estimates)
+        {
+            if (Mv[i] == 0) return Format(level, charging);
+            var age = DateTime.UtcNow - SampleTime[i];
+            string elapsed = Saturated[i] ? "18h+" : age.TotalHours >= 1 ? (int)age.TotalHours + "h" :
+                age.TotalMinutes >= 1 ? (int)age.TotalMinutes + "m" : Math.Max(0, (int)age.TotalSeconds) + "s";
+            string estimate = estimates == null || estimates[i] == null ? "" : " " + estimates[i];
+            return Format(level, charging) + (showVoltage ? " " + Mv[i] + "mV" : "") + " " + elapsed + estimate;
         }
 
         static string Format(int? level, bool charging)
@@ -411,7 +636,7 @@ namespace TotemTray
                             && stream.ReadAsync(answer, 0, answer.Length).Wait(Timeout)
                             && answer.Take(4).SequenceEqual(question.Take(4)))
                         {
-                            return new Battery(answer[4], answer[5], DateTime.UtcNow);
+                            return new Battery(answer[4], answer[5], DateTime.UtcNow, answer, 6, "BLE/USB");
                         }
                     }
                 }
@@ -430,17 +655,18 @@ namespace TotemTray
 
         // See dongle/src/usb.rs.
         const ushort UsagePage = 0xFFBA;
-        const int ReportSize = 4;
+        const int ReportSize = 12;
 
         public static Battery Read(string path)
         {
-            byte[] report = Hid.ReadUsagePage(path) == UsagePage ? Hid.ReadFeature(path, ReportSize) : null;
+            if (Hid.ReadUsagePage(path) != UsagePage) return null;
+            byte[] report = Hid.ReadFeature(path, ReportSize) ?? Hid.ReadFeature(path, 4);
             if (report == null)
             {
                 return null;
             }
             int minutes = report[2] | report[3] << 8;
-            return new Battery(report[0], report[1], DateTime.UtcNow.AddMinutes(-minutes));
+            return new Battery(report[0], report[1], DateTime.UtcNow.AddMinutes(-minutes), report, 4, "dongle");
         }
     }
 
