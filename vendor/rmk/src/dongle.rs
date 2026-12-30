@@ -102,6 +102,7 @@ pub(crate) async fn configuration<'a, const R: usize, const C: usize, const L: u
 
 pub enum DongleCommand {
     Key(KeyboardEvent),
+    Sleep(bool),
     Battery(u16),
     Probe,
     /// Another connection was selected. Release everything that is still pressed.

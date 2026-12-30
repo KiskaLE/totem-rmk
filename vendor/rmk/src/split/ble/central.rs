@@ -328,6 +328,8 @@ async fn run_central_manager_task<
     info!("Updating connection parameters for peripheral");
     SLEEPING_STATE.store(false, Ordering::Release);
     BATTERY_SLEEP.signal(false);
+    #[cfg(feature = "dongle")]
+    notify_sender(false).await;
     update_conn_params(stack, conn, &defaul_central_conn_param()).await;
 
     match select3(
@@ -597,6 +599,8 @@ async fn sleep_manager_task<
             update_conn_params(stack, conn, &conn_params).await;
             SLEEPING_STATE.store(true, Ordering::Release);
             BATTERY_SLEEP.signal(true);
+            #[cfg(feature = "dongle")]
+            notify_sender(true).await;
             #[cfg(feature = "controller")]
             send_controller_event(&mut controller_pub, ControllerEvent::Sleep(true));
         } else {
@@ -606,6 +610,8 @@ async fn sleep_manager_task<
                 info!("Waking up from sleep mode due to activity");
                 SLEEPING_STATE.store(false, Ordering::Release);
                 BATTERY_SLEEP.signal(false);
+                #[cfg(feature = "dongle")]
+                notify_sender(false).await;
                 #[cfg(feature = "controller")]
                 send_controller_event(&mut controller_pub, ControllerEvent::Sleep(false));
 
@@ -613,6 +619,14 @@ async fn sleep_manager_task<
                 update_conn_params(stack, conn, &defaul_central_conn_param()).await;
             }
         }
+    }
+}
+
+#[cfg(feature = "dongle")]
+async fn notify_sender(sleeping: bool) {
+    use crate::dongle::{DIRECT, DONGLE_CHANNEL, DongleCommand};
+    if DIRECT.load(Ordering::Acquire) {
+        DONGLE_CHANNEL.send(DongleCommand::Sleep(sleeping)).await;
     }
 }
 

@@ -125,9 +125,8 @@ const BUSY_US: u64 = 2_000_000;
 /// Vial needs a moment before it asks the next one.
 const BUSY_PAUSE_US: u64 = 3_000;
 
-/// How long to come for questions after the last one. Later on, the keyboard only learns about
-/// a question when it delivers a report.
-const IDLE_US: u64 = 600_000_000;
+/// Cover a minute between Vial questions without forcing a USB retry.
+const IDLE_US: u64 = 65_000_000;
 /// Vial still gets the answer in time, but this takes hardly any power.
 const IDLE_PAUSE_US: u64 = 200_000;
 

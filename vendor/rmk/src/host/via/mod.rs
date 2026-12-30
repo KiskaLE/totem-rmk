@@ -15,7 +15,7 @@ use crate::hid::{HidError, HidReaderTrait, HidWriterTrait};
 #[cfg(feature = "storage")]
 use crate::host::storage::{KeymapData, KeymapKey};
 use crate::host::via::keycode_convert::{from_via_keycode, to_via_keycode};
-use crate::input_device::battery::battery_reports;
+use crate::input_device::battery::{battery_readings, battery_reports};
 use crate::keymap::KeyMap;
 use crate::state::ConnectionState;
 use crate::{CONNECTION_STATE, MACRO_SPACE_SIZE, boot};
@@ -233,6 +233,10 @@ impl<
                 if report.output_data[1..3] == BATTERY_LEVELS {
                     let levels = battery_reports().map(|level| level.unwrap_or(u8::MAX));
                     report.input_data[3..5].copy_from_slice(&levels);
+                    for (dst, (mv, age)) in report.input_data[5..13].chunks_exact_mut(4).zip(battery_readings()) {
+                        dst[..2].copy_from_slice(&mv.to_le_bytes());
+                        dst[2..].copy_from_slice(&age.to_le_bytes());
+                    }
                 } else {
                     // backlight/rgblight/rgb matrix/led matrix/audio settings here
                     warn!("Custom get value -- not supported")

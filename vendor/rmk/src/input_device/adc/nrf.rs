@@ -47,13 +47,27 @@ impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> NrfAdc<'a, PIN_NUM, EVENT
         self.charge_input = Some((pin, low_active));
         self
     }
+
+    // Average only dedicated battery channels. Keep joystick timing unchanged.
+    async fn sample_buffer(&mut self, index: usize) {
+        let buf = &mut self.buf[index];
+        self.saadc.sample(buf).await;
+        if matches!(self.event_type.as_slice(), [AnalogEventType::Battery]) {
+            let mut sum = i32::from(buf[0]);
+            for _ in 1..8 {
+                self.saadc.sample(buf).await;
+                sum += i32::from(buf[0]);
+            }
+            buf[0] = ((sum + 4) / 8) as i16;
+        }
+    }
 }
 
 impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> InputDevice for NrfAdc<'a, PIN_NUM, EVENT_NUM> {
     async fn read_event(&mut self) -> Event {
         if self.active_instant == Instant::MIN {
             // filling for the first polling
-            self.saadc.sample(&mut self.buf[1]).await;
+            self.sample_buffer(1).await;
             self.active_instant = Instant::now();
         } else {
             if matches!(self.event_type.as_slice(), [AnalogEventType::Battery]) {
@@ -84,12 +98,7 @@ impl<'a, const PIN_NUM: usize, const EVENT_NUM: usize> InputDevice for NrfAdc<'a
                 error!("NrfAdc's pin size and event's required is mismatch");
             }
             self.buf_state = !self.buf_state;
-            let buf = if self.buf_state {
-                &mut self.buf[0]
-            } else {
-                &mut self.buf[1]
-            };
-            self.saadc.sample(buf).await;
+            self.sample_buffer(usize::from(!self.buf_state)).await;
             for (a, b) in self.buf[0].iter().zip(self.buf[1].iter()) {
                 if i16::abs(a - b) > 150 {
                     debug!("ADC Active");
