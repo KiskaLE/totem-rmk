@@ -7,6 +7,8 @@ use crate::{
 };
 
 pub const REQUEST_CONFIG: u8 = 0x80;
+/// Receiver status bit outside the five HID lock LEDs.
+pub const HOST_SUSPENDED: u8 = 0x40;
 pub const INTERNAL: u32 = 1 << 31;
 pub const CONTROL: u32 = 1 << 30;
 const END: u32 = 1 << 29;

@@ -176,6 +176,9 @@ pub async fn initialize_nrf_ble_split_peripheral_and_run<
             send_controller_event(&mut controller_pub, ControllerEvent::SplitCentral(false));
             match split_peripheral_advertise(id, central_addr, &mut peripheral, &server).await {
                 Ok(conn) => {
+                    // A fresh link gets its own deadline from the left half.
+                    #[cfg(feature = "dongle")]
+                    crate::dongle::power::receive(0);
                     info!("Connected to the central");
                     #[cfg(feature = "controller")]
                     send_controller_event(&mut controller_pub, ControllerEvent::SplitCentral(true));
@@ -203,7 +206,12 @@ pub async fn initialize_nrf_ble_split_peripheral_and_run<
                     // Timeout, wait new keys to continue
                     error!("Connect to central timeout");
                     KEY_EVENT_CHANNEL.clear();
+                    // A lone right half can power down after the advertising timeout.
+                    #[cfg(feature = "dongle")]
+                    crate::dongle::power::receive(1);
                     let _ = KEY_EVENT_CHANNEL.receive().await;
+                    #[cfg(feature = "dongle")]
+                    crate::dongle::power::receive(0);
                     continue;
                 }
                 Err(e) => {

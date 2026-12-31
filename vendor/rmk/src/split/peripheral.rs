@@ -77,6 +77,8 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
         let mut direct = false;
         #[cfg(feature = "dongle")]
         let mut sleeping = false;
+        #[cfg(feature = "dongle")]
+        let mut last_activity = embassy_time::Instant::MIN;
 
         #[cfg(feature = "controller")]
         let mut controller_pub = unwrap!(CONTROLLER_CHANNEL.publisher());
@@ -92,6 +94,8 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                 embassy_futures::select::Either3::First(m) => match m {
                     // Currently only handle the central state message
                     Ok(split_message) => match split_message {
+                        #[cfg(feature = "dongle")]
+                        SplitMessage::SleepAfter(seconds) => crate::dongle::power::receive(seconds),
                         SplitMessage::BatterySleep(state) => {
                             #[cfg(feature = "dongle")]
                             {
@@ -151,8 +155,11 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                         crate::dongle::DONGLE_CHANNEL
                             .send(crate::dongle::DongleCommand::Key(e))
                             .await;
-                        if sleeping {
+                        // Direct key frames bypass the left. Keep its idle timer
+                        // current without mirroring every press over Bluetooth.
+                        if sleeping || last_activity.elapsed().as_secs() >= 30 {
                             sleeping = false;
+                            last_activity = embassy_time::Instant::now();
                             self.split_driver.write(&SplitMessage::RadioWake).await.ok();
                         }
                         continue;

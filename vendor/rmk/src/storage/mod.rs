@@ -551,6 +551,8 @@ impl<F: AsyncNorFlash, const ROW: usize, const COL: usize, const NUM_LAYER: usiz
         let mut storage_cache = NoCache::new();
         loop {
             let info: FlashOperationMessage = FLASH_CHANNEL.receive().await;
+            #[cfg(feature = "dongle")]
+            let _busy = crate::dongle::power::FlashGuard::start();
             debug!("Flash operation: {:?}", info);
             match match info {
                 FlashOperationMessage::LayoutOptions(layout_option) => {

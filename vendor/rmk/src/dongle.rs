@@ -7,6 +7,8 @@
 #[cfg(feature = "vial")]
 pub mod vial;
 
+pub mod power;
+
 use embassy_sync::channel::Channel;
 
 use crate::RawMutex;
@@ -33,7 +35,9 @@ pub fn direct(enabled: bool) {
     if DIRECT.swap(enabled, Ordering::AcqRel) != enabled {
         MODE.signal(enabled);
         #[cfg(feature = "split")]
-        crate::split::ble::central::update_activity_time();
+        if enabled || !power::selected() {
+            crate::split::ble::central::update_activity_time();
+        }
     }
 }
 

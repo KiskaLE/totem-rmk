@@ -124,7 +124,7 @@ pub fn update_battery(battery: Battery, readings: [(u16, u16); 2]) {
     });
 }
 
-static IS_ASLEEP: AtomicBool = AtomicBool::new(false);
+pub(crate) static IS_ASLEEP: AtomicBool = AtomicBool::new(false);
 static WAKE_UP: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 pub struct Computer {

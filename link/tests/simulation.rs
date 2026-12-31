@@ -755,6 +755,19 @@ fn waits_until_there_is_room() {
 }
 
 #[test]
+fn suspend_and_resume_reach_the_left_on_background_polls() {
+    use totem_link::matrix::{HOST_SUSPENDED, REQUEST_CONFIG};
+    let mut simulation = Simulation::new(117);
+    assert!(simulation.deliver(key(0)));
+    for flags in [2 | HOST_SUSPENDED, 2 | HOST_SUSPENDED | REQUEST_CONFIG, 2] {
+        simulation.air.dongles[0].leds = flags;
+        run(simulation.keyboard.poll(&mut simulation.air)).unwrap();
+        assert_eq!(simulation.keyboard.leds(), flags);
+        assert_eq!(simulation.keyboard.leds() & 31, 2);
+    }
+}
+
+#[test]
 fn passes_on_the_lock_leds() {
     let mut simulation = Simulation::new(10);
     simulation.air.dongles[0].leds = 2;

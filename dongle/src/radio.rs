@@ -7,7 +7,7 @@ use core::cell::{RefCell, UnsafeCell};
 use core::mem;
 use core::sync::atomic::{compiler_fence, AtomicU32, AtomicU8, Ordering};
 use totem_link::{
-    matrix::{LeftContact, CONTROL, INTERNAL, REQUEST_CONFIG},
+    matrix::{LeftContact, CONTROL, HOST_SUSPENDED, INTERNAL, REQUEST_CONFIG},
     vial::Message,
 };
 
@@ -148,8 +148,11 @@ impl Receiver {
                 self.listen();
                 return;
             }
+            let suspended = crate::usb::IS_ASLEEP.load(Ordering::Relaxed);
             let status = Status {
-                leds: (LEDS.load(Ordering::Relaxed) & 31) | CONFIG.load(Ordering::Acquire),
+                leds: (LEDS.load(Ordering::Relaxed) & 31)
+                    | CONFIG.load(Ordering::Acquire)
+                    | if suspended { HOST_SUSPENDED } else { 0 },
                 position,
             };
             let command = COMMAND.load(Ordering::Acquire);

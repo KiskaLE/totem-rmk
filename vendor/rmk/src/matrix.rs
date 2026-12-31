@@ -401,6 +401,8 @@ where
                     );
 
                     if let DebounceState::Debounced = debounce_state {
+                        #[cfg(feature = "dongle")]
+                        crate::dongle::power::activity();
                         self.key_states[col_idx][row_idx].toggle_pressed();
                         self.scan_pos = (out_idx, in_idx);
                         #[cfg(feature = "async_matrix")]
