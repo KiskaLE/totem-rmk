@@ -7,6 +7,11 @@ use rmk::macros::rmk_peripheral;
 mod keyboard_peripheral {
     use crate::dongle::DongleLink;
 
+    #[before_ble]
+    fn wake_keys() {
+        crate::dongle::capture_wake(&mut p, true);
+    }
+
     #[controller(poll)]
     fn dongle_link() -> DongleLink {
         let shorter_events = stack.command(::nrf_sdc::vendor::NordicEventLengthSet::new(2_500));

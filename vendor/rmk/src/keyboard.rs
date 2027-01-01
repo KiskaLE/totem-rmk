@@ -155,6 +155,10 @@ impl<const ROW: usize, const COL: usize, const NUM_LAYER: usize, const NUM_ENCOD
     /// Main keyboard processing task, it receives input devices result, processes keys.
     /// The report is sent using `send_report`.
     async fn run(&mut self) {
+        // Let the matrix queue both edges during startup. Processing them
+        // locally before DIRECT is known would swallow the wake keystroke.
+        #[cfg(feature = "dongle")]
+        crate::dongle::wake::wait_for_route().await;
         loop {
             // TODO: Now the unprocessed_events is only used in one-shot keys and clear peer key.
             // Maybe it can be removed in the future?

@@ -21,7 +21,19 @@ This branch uses a Seeed Studio XIAO nRF52840 as a USB receiver. In dongle mode 
 
 Flash all three boards from the same build. The previous HID relay firmware is incompatible. The left half owns the persistent layout and Vial settings. On activation it sends a complete snapshot to RAM on the receiver. This includes all five layers, hand positions, macros, combos, tap dances and timing settings. The receiver checks the format and dimensions and decodes the complete update before installing it. A replacement receiver needs the same firmware and shared key. The BLE profiles stay on the keyboard.
 
-The halves keep a 200 ms BLE control link in direct mode. The left checks the receiver once a second while active. After five minutes without input it announces sleep and checks every 15 seconds. The receiver accepts right-hand input throughout this longer interval. Key changes transmit immediately on either half. The sender keeps the crystal running for 40 ms after a key change. Background checks alone release it as soon as the slot finishes.
+The halves keep a 200 ms BLE control link in direct mode. The left checks the receiver once a second while active. After a minute without input it announces light sleep and checks every 15 seconds. The receiver accepts right-hand input throughout this longer interval. Key changes transmit immediately on either half. The sender keeps the crystal running for 40 ms after a key change. Background checks alone release it as soon as the slot finishes.
+
+### Deep sleep in dongle mode
+
+On battery power, each half enters nRF52840 System OFF after 30 minutes of inactivity. If the receiver stops responding or reports USB suspend, the timeout drops to five minutes since the last activity. When that time has already elapsed, the left allows another 30 seconds to notify the right. The firmware checks the deadline roughly every ten seconds. An always-powered port that never signals suspend uses the 30-minute limit.
+
+**Wake either half first.** System OFF stops the radio and waking resets the controller. The firmware scans the switches before starting Bluetooth and loading the layout. It queues the wake press and its release so a held key or modifier behaves like a normal press. A very short tap that ends before the firmware starts can still be missed. The other half stays asleep until you press one of its keys. Waking the computer alone cannot wake a powered-down keyboard. A half plugged into USB stays awake. Switching to a Bluetooth or wired profile cancels the dongle timer.
+
+After flashing, bring both halves online together once in dongle mode. The right remembers the receiver address. Before System OFF the left tells the receiver to keep its active layout available for the right. A waking right half can then type directly while the left sleeps, even during BLE discovery. It checks the receiver identity before sending keys. The BLE link uses a short interval during discovery and returns to 200 ms in direct mode.
+
+If the receiver lost power or reset, wake the left to reload the layout from flash. Also wake the left for Vial and profile changes. A right half waking by itself uses the last receiver response to select its idle timeout, defaulting to five minutes until contact.
+
+The receiver reports suspend in the existing acknowledgement. The halves send mode and connection status on changes and exchange relative sleep deadlines so their uptime counters can differ. The app needs no update. Flash both halves and the receiver together.
 
 If the receiver disappears, the halves return to local key processing so the Bluetooth selection keys still work. Select a Bluetooth profile to connect without a dongle. To reconnect a previously absent receiver in dongle mode, press and release a harmless key such as Shift and wait for the red LED to turn off. That first press may only trigger synchronization.
 
@@ -50,7 +62,8 @@ The first build creates `dongle.key`, the secret shared by the three boards. Kee
 1. Save a Vial export before flashing. Start with one receiver and check typing on both halves, including simultaneous keys, home-row modifiers and layer taps across halves.
 2. Remap a key through Vial, unplug the receiver and select BT0. Check the same key over Bluetooth. Edit it again over Bluetooth, select DONGLE, release the layer keys and verify the edit after synchronization.
 3. Power-cycle the receiver and check that the layout returns. Disconnect one half while holding a modifier and check for stuck keys. Test a second receiver separately before trying both in range.
-4. Leave the keyboard untouched for five minutes and wake each half in turn. Measure each battery's current separately while idle and typing.
+4. With both halves on battery, test immediate input on either half after two minutes. After 30 minutes with the PC awake, check current on each half. Wake only the right, type, and hold a modifier while waking the left. Repeat in reverse order. Verify cross-half chords, held-key release, Vial and profile switching after reconnection. Repeat after power-cycling the receiver and confirm it waits for the left.
+5. Test USB suspend and a physically unplugged dongle separately. Check for System OFF after five minutes idle. Repeat with one half charging, then with a held key. Confirm the attached or held half stays awake. Test the Bluetooth and wired profiles separately. Use an external current meter without a debugger to verify actual consumption.
 
 ## Battery in the Windows tray
 
@@ -64,7 +77,7 @@ The tooltip shows *learning* until there are at least six samples spanning four 
 
 While active, both halves sample the XIAO nRF52840 charge pin (P0.17, active low) with the battery voltage every 30 seconds. Each voltage reading averages eight ADC conversions. The percentage uses a three-sample median, exponential smoothing and a two-point threshold to limit jitter. Charging transitions and long sleep reset the filter. The LiPo curve is approximate.
 
-After five minutes without input, both halves pause battery sampling. In Bluetooth and wired modes the BLE interval between halves also changes from 7.5 ms to 200 ms. Activity restores the active interval and triggers fresh readings. In direct mode the BLE control link stays at 200 ms.
+Light sleep pauses battery sampling after one minute in dongle mode or five minutes in Bluetooth and wired modes. In Bluetooth and wired modes the BLE interval between halves also changes from 7.5 ms to 200 ms. Activity restores the active interval and triggers fresh readings. In direct mode the BLE control link stays at 200 ms until System OFF.
 
 The tray keeps the last known values, including charging status. The first key press can reach the dongle before fresh readings arrive, so press another key on the left a few seconds later to refresh both readings. Update all three boards and the tray app together.
 

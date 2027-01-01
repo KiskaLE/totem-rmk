@@ -66,38 +66,31 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
     /// Run the manager.
     ///
     /// The manager receives from the peripheral and forward the message to `KEY_EVENT_CHANNEL`.
-    /// It also sync the `ConnectionState` to the peripheral periodically.
+    /// Send initial state and changes to the peripheral.
     pub(crate) async fn run(mut self) {
         #[cfg(feature = "_ble")]
         clear_peripheral_battery_level();
         #[cfg(feature = "_ble")]
         let mut battery = crate::input_device::battery::Estimate::default();
 
-        let mut conn_state = CONNECTION_STATE.load(Ordering::Acquire);
-        // Send connection state once on start
-        if let Err(e) = self.transceiver.write(&SplitMessage::ConnectionState(conn_state)).await {
-            match e {
-                SplitDriverError::Disconnected => return,
-                _ => error!("SplitDriver write error: {:?}", e),
-            }
-        }
-
-        let mut last_sync_time = Instant::now();
+        let mut conn_state = None;
         #[cfg(feature = "dongle")]
-        let _ = self
-            .transceiver
-            .write(&SplitMessage::Direct(crate::dongle::DIRECT.load(Ordering::Acquire)))
-            .await;
+        let mut direct = None;
+        #[cfg(feature = "dongle")]
+        let mut repeat_mode = None;
+        #[cfg(feature = "dongle")]
+        let mut sent_deadline = None;
+        let mut last_sync_time = None;
         let mut subscriber = CONTROLLER_CHANNEL
             .subscriber()
             .expect("Failed to create split message subscriber: MaximumSubscribersReached");
 
         loop {
             // Calculate the time until the next 3000ms sync
-            let elapsed = last_sync_time.elapsed().as_millis();
-            let wait_time = if elapsed >= 3000 { 1 } else { 3000 - elapsed };
+            let elapsed = last_sync_time.map_or(3000, |time: Instant| time.elapsed().as_millis());
+            let wait_time = 3000u64.saturating_sub(elapsed).max(1);
 
-            // Send mode changes immediately and refresh the state every three seconds.
+            // Check locally every three seconds and react to mode changes immediately.
             let sync = async {
                 #[cfg(feature = "dongle")]
                 embassy_futures::select::select(Timer::after_millis(wait_time), crate::dongle::MODE.wait()).await;
@@ -180,20 +173,51 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
                 }
                 Either3::Third(_) => {
                     #[cfg(feature = "dongle")]
-                    let _ = self
-                        .transceiver
-                        .write(&SplitMessage::Direct(crate::dongle::DIRECT.load(Ordering::Acquire)))
-                        .await;
-                    // Timer elapsed, sync the connection state
-                    conn_state = CONNECTION_STATE.load(Ordering::Acquire);
-                    trace!("Syncing connection state to peripheral: {}", conn_state);
-                    if let Err(e) = self.transceiver.write(&SplitMessage::ConnectionState(conn_state)).await {
-                        match e {
-                            SplitDriverError::Disconnected => return,
-                            _ => error!("SplitDriver write error: {:?}", e),
+                    {
+                        use crate::dongle::{DIRECT, power};
+                        let mode = DIRECT.load(Ordering::Acquire);
+                        // During a dongle boot the snapshot may still be in
+                        // flight when fast BLE discovery completes. Don't stop
+                        // a standalone right half on a provisional false.
+                        let starting = direct.is_none()
+                            && !mode
+                            && !power::selected()
+                            && matches!(
+                                crate::state::get_connection_type(),
+                                crate::state::ConnectionType::Dongle
+                            );
+                        // A write without response only confirms local queueing.
+                        // Repeat the initial mode and each change once on a later
+                        // connection event, then leave the idle link quiet.
+                        let changed = direct != Some(mode);
+                        let retry = repeat_mode.is_some_and(|at: Instant| at.elapsed().as_secs() >= 3);
+                        if !starting && (changed || retry) {
+                            match self.transceiver.write(&SplitMessage::Direct(mode)).await {
+                                Ok(_) => {
+                                    direct = Some(mode);
+                                    repeat_mode = changed.then(Instant::now);
+                                }
+                                Err(SplitDriverError::Disconnected) => return,
+                                Err(e) => error!("SplitDriver write error: {:?}", e),
+                            }
+                        }
+                        let deadline = power::deadline();
+                        if power::needs_sync(sent_deadline, deadline) {
+                            let message = SplitMessage::SleepAfter(power::remaining(deadline));
+                            if self.transceiver.write(&message).await.is_ok() {
+                                sent_deadline = Some(deadline);
+                            }
                         }
                     }
-                    last_sync_time = Instant::now();
+                    let current = CONNECTION_STATE.load(Ordering::Acquire);
+                    if conn_state != Some(current) {
+                        match self.transceiver.write(&SplitMessage::ConnectionState(current)).await {
+                            Ok(_) => conn_state = Some(current),
+                            Err(SplitDriverError::Disconnected) => return,
+                            Err(e) => error!("SplitDriver write error: {:?}", e),
+                        }
+                    }
+                    last_sync_time = Some(Instant::now());
                 }
             }
         }

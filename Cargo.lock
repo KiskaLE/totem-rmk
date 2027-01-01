@@ -2283,6 +2283,7 @@ name = "totem"
 version = "0.1.0"
 dependencies = [
  "const-gen",
+ "cortex-m",
  "cortex-m-rt",
  "defmt 1.0.1",
  "defmt-rtt",
@@ -2327,6 +2328,7 @@ name = "totem-link"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "bt-hci",
  "ccm",
  "cipher",
  "cmac",

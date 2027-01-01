@@ -35,6 +35,25 @@ pub(crate) const QUESTION_LEN: usize = ACK_HEADER + Status::LEN + Message::LEN +
 pub struct Frame([u8; 1 + MAX_PAYLOAD]);
 
 impl Frame {
+    // A standalone right half addresses its greeting to the last receiver.
+    // This is only a routing hint. The normal authenticated handshake follows.
+    pub(crate) fn target_hello(&mut self, receiver: [u8; 6]) {
+        debug_assert_eq!(self.payload().len(), HELLO_LEN);
+        self.0[0] += 6;
+        self.payload_mut()[HELLO_LEN..].copy_from_slice(&receiver);
+    }
+
+    pub(crate) fn take_target(&mut self) -> Option<[u8; 6]> {
+        let payload = self.payload();
+        if payload.len() != HELLO_LEN + 6 || payload[0] != HELLO {
+            return None;
+        }
+        let mut target = [0; 6];
+        target.copy_from_slice(&payload[HELLO_LEN..]);
+        self.0[0] = HELLO_LEN as u8;
+        Some(target)
+    }
+
     /// Routing hint only. The selected receiver still authenticates with its own key.
     pub fn take_right(&mut self) -> bool {
         let right = self.0[1] & 0x80 != 0;

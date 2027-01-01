@@ -40,14 +40,28 @@ pub(crate) fn expand_chip_init(
                 }
                 None
             })
-            .unwrap_or(chip_init_default(keyboard_config, peripheral_id))
+            .unwrap_or_else(|| {
+                // Allow a board to sample pins before radio and flash setup.
+                let before_ble = items.iter().find_map(|item| match item {
+                    syn::Item::Fn(f) if f.attrs.iter().any(|a| a.path().is_ident("before_ble")) => {
+                        let body = &f.block;
+                        Some(quote! { let mut p = p; #body })
+                    }
+                    _ => None,
+                });
+                chip_init_default(keyboard_config, peripheral_id, before_ble)
+            })
     } else {
-        chip_init_default(keyboard_config, peripheral_id)
+        chip_init_default(keyboard_config, peripheral_id, None)
     }
 }
 
 // Default implementations of chip initialization
-pub(crate) fn chip_init_default(keyboard_config: &KeyboardTomlConfig, peripheral_id: Option<usize>) -> TokenStream2 {
+fn chip_init_default(
+    keyboard_config: &KeyboardTomlConfig,
+    peripheral_id: Option<usize>,
+    before_ble: Option<TokenStream2>,
+) -> TokenStream2 {
     let chip = keyboard_config.get_chip_model().unwrap();
     let communication = keyboard_config.get_communication_config().unwrap();
     let peri_num = keyboard_config.get_board_config().unwrap().get_num_periphreal();
@@ -139,6 +153,7 @@ pub(crate) fn chip_init_default(keyboard_config: &KeyboardTomlConfig, peripheral
                 let mut config = ::embassy_nrf::config::Config::default();
                 #dcdc_config
                 let p = ::embassy_nrf::init(config);
+                #before_ble
                 #ble_init
             }
         }

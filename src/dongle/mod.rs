@@ -1,5 +1,7 @@
 //! Matrix sender shared by both halves. Only the left serves configuration and Vial.
 mod radio;
+mod sleep;
+pub(crate) use sleep::capture_wake;
 use self::radio::Slots;
 use core::future::{pending, Future};
 use embassy_futures::select::{select, select4, Either, Either4};
@@ -36,6 +38,7 @@ enum Event {
     Repeat,
     Poll,
     Rest,
+    CheckSleep,
 }
 
 pub struct DongleLink<F> {
@@ -49,6 +52,8 @@ pub struct DongleLink<F> {
     check: Instant,
     sleeping: bool,
     rest: Instant,
+    sleep_check: Instant,
+    last_leds: Option<u8>,
     last_control: Option<u32>,
     battery: Estimate,
     level: Option<u8>,
@@ -78,6 +83,8 @@ where
             check: Instant::MAX,
             sleeping: false,
             rest: Instant::MIN,
+            sleep_check: Instant::now() + Duration::from_secs(30),
+            last_leds: None,
             last_control: None,
             battery: Estimate::default(),
             level: None,
@@ -99,7 +106,27 @@ where
                     | Event::Command(DongleCommand::Key(_) | DongleCommand::Sleep(_))
             );
             match event {
+                Event::Command(DongleCommand::Resume(address)) => {
+                    self.keyboard.target_receiver(Some(address));
+                    continue;
+                }
+                Event::Command(DongleCommand::LearnReceiver) => {
+                    self.keyboard.target_receiver(None);
+                    let question = self.keyboard.poll(&mut self.slots).await;
+                    self.keyboard.stop_polling();
+                    if let Some(q) = question.filter(|q| q.id == matrix::RECEIVER_ID) {
+                        let mut address = [0; 6];
+                        address.copy_from_slice(&q.data[..6]);
+                        dongle::power::remember_receiver(address).await;
+                    }
+                    self.slots.rest().await;
+                    continue;
+                }
                 Event::Command(DongleCommand::Stop) => {
+                    if !self.right {
+                        dongle::power::host(None);
+                    }
+                    self.last_leds = None;
                     self.sleeping = false;
                     if self.held != Matrix::default() {
                         self.held = Matrix::default();
@@ -158,6 +185,7 @@ where
                     continue;
                 }
                 Event::Config(config) => {
+                    dongle::power::activity();
                     self.snapshot = Some(config);
                     self.sync().await;
                 }
@@ -179,6 +207,7 @@ where
                         continue;
                     };
                     if let Some(q) = question {
+                        dongle::power::activity();
                         if q.id & (INTERNAL | CONTROL) == (INTERNAL | CONTROL) {
                             // Confirm before a profile switch stops this transport.
                             if self.keyboard.send_chunk(&mut self.slots, &q).await
@@ -205,6 +234,26 @@ where
                     self.slots.rest().await;
                     continue;
                 }
+                Event::CheckSleep => {
+                    let due = dongle::power::due(self.right);
+                    // Offset retries from periodic BLE events if one blocked shutdown.
+                    self.sleep_check =
+                        Instant::now() + Duration::from_millis(if due { 2037 } else { 10_000 });
+                    if due && self.held == Matrix::default() && self.slots.is_resting() {
+                        // Only the active receiver with an installed map may
+                        // accept a targeted right-hand wake after contact expires.
+                        if !self.right && self.keyboard.is_connected() && sleep::on_battery() {
+                            self.keyboard
+                                .deliver(&mut self.slots, &Matrix::park())
+                                .await;
+                            self.slots.rest().await;
+                        }
+                        if dongle::power::due(self.right) {
+                            sleep::try_power_off(self.right);
+                        }
+                    }
+                    continue;
+                }
             }
             if !self.right && self.snapshot.is_some() {
                 if !self.keyboard.is_connected() {
@@ -217,8 +266,16 @@ where
                     if check_config && self.keyboard.leds() & REQUEST_CONFIG != 0 {
                         self.sync().await;
                     }
-                    LED_SIGNAL.signal(LedIndicator::from_bits(self.keyboard.leds() & 31));
+                    let leds = self.keyboard.leds() & 31;
+                    if self.last_leds != Some(leds) {
+                        self.last_leds = Some(leds);
+                        LED_SIGNAL.signal(LedIndicator::from_bits(leds));
+                    }
                 }
+                dongle::power::host(Some(
+                    self.keyboard.is_connected()
+                        && self.keyboard.leds() & matrix::HOST_SUSPENDED == 0,
+                ));
             }
             if Instant::now() >= self.rest && !self.slots.is_resting() {
                 self.slots.rest().await;
@@ -279,6 +336,11 @@ where
         let report = self.held.telemetry(self.sleeping, readings);
         self.keyboard.set_battery(battery);
         self.keyboard.deliver(&mut self.slots, &report).await;
+        if self.right {
+            dongle::power::standalone_host(
+                self.keyboard.is_connected() && self.keyboard.leds() & matrix::HOST_SUSPENDED == 0,
+            );
+        }
         self.repeat = if self.held == Matrix::default() {
             Instant::MAX
         } else {
@@ -303,7 +365,7 @@ where
         } else {
             self.rest
         };
-        let deadline = self.repeat.min(poll).min(rest);
+        let deadline = self.repeat.min(poll).min(rest).min(self.sleep_check);
         let timeout = async {
             if deadline == Instant::MAX {
                 pending::<()>().await;
@@ -313,6 +375,8 @@ where
                 Event::Repeat
             } else if deadline == poll {
                 Event::Poll
+            } else if deadline == self.sleep_check {
+                Event::CheckSleep
             } else {
                 Event::Rest
             }

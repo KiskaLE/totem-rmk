@@ -49,12 +49,14 @@ struct Reply {
 
 struct Peer {
     session: Session,
+    receiver_verified: bool,
     /// Counter of the last frame.
     counter: u32,
 }
 
 pub struct Keyboard<A> {
     right: bool,
+    receiver: Option<[u8; 6]>,
     aes: A,
     key: Key,
     peer: Option<Peer>,
@@ -80,6 +82,7 @@ impl<A: Aes128> Keyboard<A> {
     pub fn new(aes: A, key: Key) -> Self {
         Self {
             right: false,
+            receiver: None,
             aes,
             key,
             peer: None,
@@ -87,6 +90,15 @@ impl<A: Aes128> Keyboard<A> {
             leds: 0,
             battery: Battery::default(),
             polling: Polling::default(),
+        }
+    }
+
+    /// Only a right half waking without the BLE control link needs a target.
+    pub fn target_receiver(&mut self, receiver: Option<[u8; 6]>) {
+        if self.right && self.receiver != receiver {
+            self.receiver = receiver;
+            self.peer = None;
+            self.stop_polling();
         }
     }
 
@@ -145,6 +157,14 @@ impl<A: Aes128> Keyboard<A> {
     /// Repeats the content until the dongle replies. Returns nothing if it takes too long.
     async fn exchange(&mut self, radio: &mut impl Radio, content: Content<'_>) -> Option<Reply> {
         let started_us = radio.now_us();
+        // A cancelled identity check must never leave a usable session.
+        if self
+            .peer
+            .as_ref()
+            .is_some_and(|peer| !peer.receiver_verified)
+        {
+            self.peer = None;
+        }
         let mut data = self.seal(&content);
         let mut sweep = match data {
             Some(_) => Sweep::follow(self.anchor, started_us),
@@ -156,6 +176,7 @@ impl<A: Aes128> Keyboard<A> {
             DISCONNECTED_PATIENCE_US
         };
         let mut silent_slots = 0;
+        let mut verifying_target = false;
 
         while radio.now_us() - started_us < patience_us {
             let nonce = radio.random();
@@ -179,11 +200,37 @@ impl<A: Aes128> Keyboard<A> {
 
             if data.is_some() {
                 if let Some(reply) = self.acknowledged(&mut reply, sent_us) {
+                    if verifying_target {
+                        // Verify the identity inside the authenticated session
+                        // before sending a single key, including after retries.
+                        let matches = reply.question.is_some_and(|q| {
+                            q.id == crate::matrix::RECEIVER_ID
+                                && Some(&q.data[..6]) == self.receiver.as_ref().map(|id| &id[..])
+                        });
+                        self.stop_polling();
+                        if !matches {
+                            self.peer = None;
+                            return None;
+                        }
+                        if let Some(peer) = self.peer.as_mut() {
+                            peer.receiver_verified = true;
+                        }
+                        verifying_target = false;
+                        data = self.seal(&content);
+                        sweep = Sweep::follow(self.anchor, radio.now_us());
+                        silent_slots = 0;
+                        continue;
+                    }
                     return Some(reply);
                 }
             } else if self.welcomed(&nonce, &mut reply, sent_us) {
                 sweep = Sweep::follow(self.anchor, radio.now_us());
-                data = self.seal(&content);
+                verifying_target = self.receiver.is_some();
+                data = if verifying_target {
+                    self.seal(&Content::Poll)
+                } else {
+                    self.seal(&content)
+                };
                 patience_us = CONNECTED_PATIENCE_US;
                 silent_slots = 0;
             }
@@ -199,6 +246,9 @@ impl<A: Aes128> Keyboard<A> {
         payload[0] = HELLO;
         payload[1..GREETING_HEADER].copy_from_slice(nonce);
         payload[GREETING_HEADER..].copy_from_slice(&self.key.sign_hello(&self.aes, nonce));
+        if let Some(receiver) = self.receiver {
+            frame.target_hello(receiver);
+        }
         Request::new(frame)
     }
 
@@ -214,6 +264,7 @@ impl<A: Aes128> Keyboard<A> {
         self.update_status(&payload[GREETING_HEADER..], sent_us);
         self.peer = Some(Peer {
             session,
+            receiver_verified: self.receiver.is_none(),
             counter: 0,
         });
         true

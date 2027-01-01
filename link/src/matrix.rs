@@ -7,6 +7,8 @@ use crate::{
 };
 
 pub const REQUEST_CONFIG: u8 = 0x80;
+/// Receiver status bit outside the five HID lock LEDs.
+pub const HOST_SUSPENDED: u8 = 0x40;
 pub const INTERNAL: u32 = 1 << 31;
 pub const CONTROL: u32 = 1 << 30;
 const END: u32 = 1 << 29;
@@ -14,15 +16,65 @@ pub const CAPACITY: usize = 8192;
 
 pub const SLEEP_INTERVAL_SECS: u64 = 15;
 const SLEEP: u8 = 0x80;
+const PARK: u8 = 0x40;
+pub const RECEIVER_ID: u32 = INTERNAL | 0x10000;
 
 /// Only an authenticated idle report permits long gaps between heartbeats.
 #[derive(Default)]
 pub struct LeftContact {
     last: Option<u64>,
     sleeping: bool,
+    parked: bool,
+    standalone: bool,
+    pending_standalone: bool,
 }
 
 impl LeftContact {
+    /// A receiver with a live keymap may serve the right after an explicit
+    /// left-side shutdown. Never answer an untargeted greeting while parked.
+    pub fn handle_right(
+        &mut self,
+        link: &mut Dongle<impl Aes128>,
+        frame: &mut Frame,
+        status: Status,
+        room: bool,
+        now_us: u64,
+        receiver: [u8; 6],
+    ) -> Handled {
+        use crate::frame::{HELLO, POLL};
+        let target = frame.take_target();
+        let recent = self.recent(now_us);
+        let greeting = frame.payload().first() == Some(&HELLO);
+        if target.is_some_and(|id| id != receiver)
+            || (!recent
+                && (!self.parked
+                    || status.leds & REQUEST_CONFIG != 0
+                    || (greeting && target.is_none())
+                    || (!greeting
+                        && !self.standalone
+                        && !(self.pending_standalone && frame.payload().first() == Some(&POLL)))))
+        {
+            return Handled::default();
+        }
+        let question = (frame.payload().first() == Some(&POLL)).then(|| {
+            let mut data = [0; 32];
+            data[..6].copy_from_slice(&receiver);
+            Message {
+                id: RECEIVER_ID,
+                data,
+            }
+        });
+        let handled = link.handle(frame, status, room, question);
+        if greeting && handled.reply.is_some() {
+            self.pending_standalone = target.is_some();
+        }
+        if handled.started {
+            self.standalone = self.pending_standalone;
+            self.pending_standalone = false;
+        }
+        handled
+    }
+
     pub fn recent(&self, now_us: u64) -> bool {
         let timeout = if self.sleeping {
             SLEEP_INTERVAL_SECS + 3
@@ -44,7 +96,9 @@ impl LeftContact {
         question: Option<Message>,
         now_us: u64,
     ) -> (Handled, bool) {
-        let cold = !self.recent(now_us);
+        // A planned wake reuses the installed keymap until the new snapshot
+        // arrives. Resetting here would release held right-hand modifiers.
+        let cold = !self.recent(now_us) && !self.parked;
         if cold {
             if !room {
                 return (Handled::default(), false);
@@ -55,12 +109,16 @@ impl LeftContact {
         let reset = cold && handled.authenticated;
         if handled.authenticated {
             self.last = Some(now_us);
+            if handled.started || handled.answer.is_some() {
+                self.parked = false;
+            }
             if cold {
                 self.sleeping = false;
             }
             if let Some(packet) = handled.received {
                 self.sleeping = packet.report.data[2] & SLEEP != 0
                     && Matrix::read(packet.report) == Some(Matrix::default());
+                self.parked = self.sleeping && packet.report.data[2] & PARK != 0;
             }
         }
         (handled, reset)
@@ -75,6 +133,12 @@ pub fn starts_snapshot(message: &Message) -> bool {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Matrix(u32);
 impl Matrix {
+    pub fn park() -> Report {
+        let mut report = Self::default().report();
+        report.data[2] = SLEEP | PARK;
+        report
+    }
+
     pub fn set(&mut self, row: u8, col: u8, pressed: bool) {
         if row >= 4 || col >= 5 {
             return;
@@ -126,7 +190,7 @@ impl Matrix {
 
     pub fn read(report: Report) -> Option<Self> {
         let [a, b, c, ..] = report.data;
-        let bits = u32::from_le_bytes([a, b, c & !SLEEP, 0]);
+        let bits = u32::from_le_bytes([a, b, c & !(SLEEP | PARK), 0]);
         (report.kind == Kind::Keyboard && bits < (1 << 20)).then_some(Self(bits))
     }
     pub fn changes(

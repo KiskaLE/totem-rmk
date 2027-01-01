@@ -42,4 +42,6 @@ pub(crate) enum SplitMessage {
     BatterySleep(bool),
     Direct(bool),
     RadioWake,
+    /// Seconds until System OFF, or zero to cancel it.
+    SleepAfter(u16),
 }

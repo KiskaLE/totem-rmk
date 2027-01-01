@@ -172,6 +172,11 @@ pub(crate) async fn run_ble<
         send_controller_event_new(ControllerEvent::ConnectionType(CONNECTION_TYPE.load(Ordering::SeqCst)));
     }
 
+    #[cfg(feature = "dongle")]
+    if !matches!(get_connection_type(), ConnectionType::Dongle) {
+        crate::dongle::wake::route_ready();
+    }
+
     // Create profile manager
     let mut profile_manager = ProfileManager::new(stack);
 

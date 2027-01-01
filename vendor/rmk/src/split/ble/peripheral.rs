@@ -168,14 +168,45 @@ pub async fn initialize_nrf_ble_split_peripheral_and_run<
         None
     };
 
+    #[cfg(feature = "dongle")]
+    {
+        use crate::dongle::power;
+        if let Ok(Some(peer)) = storage.read_peer_address(power::RECEIVER_SLOT).await
+            && peer.is_valid
+        {
+            power::load_receiver(peer.address);
+            if power::resuming() && central_saved {
+                power::resume(peer.address).await;
+            }
+        }
+    }
+
     let peri_task = async {
         let server = BleSplitPeripheralServer::new_default("rmk").unwrap();
         loop {
             CONNECTION_STATE.store(false, core::sync::atomic::Ordering::Release);
             #[cfg(feature = "controller")]
             send_controller_event(&mut controller_pub, ControllerEvent::SplitCentral(false));
-            match split_peripheral_advertise(id, central_addr, &mut peripheral, &server).await {
+            let advertise = split_peripheral_advertise(id, central_addr, &mut peripheral, &server);
+            #[cfg(feature = "dongle")]
+            let advertise = async {
+                if crate::dongle::power::can_resume() {
+                    // select drops only the forwarding loop when BLE connects.
+                    // Keep the radio bitmap intact across the handover.
+                    match select(advertise, standalone_input()).await {
+                        embassy_futures::select::Either::First(result) => result,
+                        embassy_futures::select::Either::Second(never) => match never {},
+                    }
+                } else {
+                    advertise.await
+                }
+            };
+            let result = advertise.await;
+            match result {
                 Ok(conn) => {
+                    // A fresh link gets its own deadline from the left half.
+                    #[cfg(feature = "dongle")]
+                    crate::dongle::power::receive(0);
                     info!("Connected to the central");
                     #[cfg(feature = "controller")]
                     send_controller_event(&mut controller_pub, ControllerEvent::SplitCentral(true));
@@ -200,10 +231,20 @@ pub async fn initialize_nrf_ble_split_peripheral_and_run<
                     info!("Disconnected from the central");
                 }
                 Err(BleHostError::BleHost(Error::Timeout)) => {
+                    #[cfg(feature = "dongle")]
+                    if crate::dongle::power::can_resume() {
+                        // Continue advertising until the local idle timeout.
+                        continue;
+                    }
                     // Timeout, wait new keys to continue
                     error!("Connect to central timeout");
                     KEY_EVENT_CHANNEL.clear();
+                    // A lone right half can power down after the advertising timeout.
+                    #[cfg(feature = "dongle")]
+                    crate::dongle::power::receive(1);
                     let _ = KEY_EVENT_CHANNEL.receive().await;
+                    #[cfg(feature = "dongle")]
+                    crate::dongle::power::receive(0);
                     continue;
                 }
                 Err(e) => {
@@ -220,6 +261,25 @@ pub async fn initialize_nrf_ble_split_peripheral_and_run<
     join(ble_task(runner), peri_task).await;
 }
 
+#[cfg(feature = "dongle")]
+async fn standalone_input() -> core::convert::Infallible {
+    use crate::{
+        channel::EVENT_CHANNEL,
+        dongle::{DONGLE_CHANNEL, DongleCommand},
+        event::Event,
+    };
+    use embassy_futures::select::Either;
+    loop {
+        match select(KEY_EVENT_CHANNEL.receive(), EVENT_CHANNEL.receive()).await {
+            Either::First(key) => DONGLE_CHANNEL.send(DongleCommand::Key(key)).await,
+            Either::Second(Event::Battery(sample)) => {
+                let _ = DONGLE_CHANNEL.try_send(DongleCommand::Battery(sample));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Create an advertiser to use to connect to a BLE Central, and wait for it to connect.
 async fn split_peripheral_advertise<'a, 'b, C: Controller>(
     id: usize,
@@ -230,11 +290,16 @@ async fn split_peripheral_advertise<'a, 'b, C: Controller>(
     let mut advertiser_data = [0; 31];
     let advertisement = get_peri_advertiser::<C>(id, central_addr, &mut advertiser_data)?;
 
-    let advertiser = peripheral
-        .advertise(&AdvertisementParameters::default(), advertisement)
-        .await?;
+    // A short initial burst helps when the two halves wake together. The
+    // long undirected fallback below stays at the normal 160 ms interval.
+    let parameters = AdvertisementParameters {
+        interval_min: Duration::from_millis(30),
+        interval_max: Duration::from_millis(30),
+        ..Default::default()
+    };
+    let advertiser = peripheral.advertise(&parameters, advertisement).await?;
 
-    match with_timeout(Duration::from_secs(10), advertiser.accept()).await {
+    match with_timeout(Duration::from_secs(3), advertiser.accept()).await {
         Ok(conn_res) => {
             let conn = conn_res?.with_attribute_server(server)?;
             info!("[adv] connection established");
