@@ -18,6 +18,8 @@
 //!
 //! Polls, Questions and Answers carry [`vial`] messages and [`matrix`] configuration.
 //! Right-hand requests use bit 7 of the type for routing and a separate key.
+//! A standalone right Hello appends a six-byte receiver address for routing.
+//! The right verifies that address in an authenticated Poll before sending keys.
 //! If the dongle has no question, it replies to a Poll with an Ack.
 //!
 //! Both sides share one secret [`Key`]. Hello and Welcome exchange random

@@ -176,12 +176,22 @@ impl<const ROW: usize, const COL: usize, const ROW_OFFSET: usize, const COL_OFFS
                     {
                         use crate::dongle::{DIRECT, power};
                         let mode = DIRECT.load(Ordering::Acquire);
+                        // During a dongle boot the snapshot may still be in
+                        // flight when fast BLE discovery completes. Don't stop
+                        // a standalone right half on a provisional false.
+                        let starting = direct.is_none()
+                            && !mode
+                            && !power::selected()
+                            && matches!(
+                                crate::state::get_connection_type(),
+                                crate::state::ConnectionType::Dongle
+                            );
                         // A write without response only confirms local queueing.
                         // Repeat the initial mode and each change once on a later
                         // connection event, then leave the idle link quiet.
                         let changed = direct != Some(mode);
                         let retry = repeat_mode.is_some_and(|at: Instant| at.elapsed().as_secs() >= 3);
-                        if changed || retry {
+                        if !starting && (changed || retry) {
                             match self.transceiver.write(&SplitMessage::Direct(mode)).await {
                                 Ok(_) => {
                                     direct = Some(mode);

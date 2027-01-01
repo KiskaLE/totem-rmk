@@ -171,6 +171,8 @@ pub struct Matrix<
     debouncer: D,
     /// Key state matrix
     key_states: [[KeyState; ROW]; COL],
+    #[cfg(feature = "dongle")]
+    wake_keys: crate::dongle::wake::WakeKeys,
     /// Current scan pos: (out_idx, in_idx)
     scan_pos: (usize, usize),
     /// Re-scan needed flag
@@ -347,6 +349,8 @@ where
             col_pins,
             debouncer,
             key_states: [[KeyState::new(); ROW]; COL],
+            #[cfg(feature = "dongle")]
+            wake_keys: crate::dongle::wake::take(),
             scan_pos: (0, 0),
             #[cfg(feature = "async_matrix")]
             rescan_needed: false,
@@ -370,6 +374,16 @@ where
     Self: MatrixInputPins<In>,
 {
     async fn read_event(&mut self) -> crate::event::Event {
+        // Seed the same state the debouncer uses. A held key won't generate a
+        // second press, and a key released during startup gets a normal release.
+        #[cfg(feature = "dongle")]
+        if let Some((row, col)) = self.wake_keys.next_press()
+            && row < ROW && col < COL
+        {
+            self.key_states[col][row].pressed = true;
+            crate::dongle::power::activity();
+            return Event::Key(KeyboardEvent::key(row as u8, col as u8, true));
+        }
         loop {
             let (out_idx_start, in_idx_start) = self.scan_pos;
 

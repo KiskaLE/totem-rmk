@@ -110,6 +110,7 @@ fn on_interrupt() {
 }
 
 struct Receiver {
+    address: [u8; 6],
     left: LeftContact,
     links: [Dongle<HardwareAes>; 2],
     frame: Frame,
@@ -119,7 +120,10 @@ struct Receiver {
 
 impl Receiver {
     fn new(key: Key, seed: [u8; 16]) -> Self {
+        let low = pac::FICR.deviceaddr(0).read().to_le_bytes();
+        let high = pac::FICR.deviceaddr(1).read().to_le_bytes();
         Self {
+            address: [low[0], low[1], low[2], low[3], high[0], high[1]],
             left: LeftContact::default(),
             links: [false, true]
                 .map(|right| Dongle::new(HardwareAes, key.matrix(&HardwareAes, right), seed)),
@@ -141,13 +145,7 @@ impl Receiver {
         let position = hopping::position();
         if !mem::take(&mut self.is_replying) && radio::is_valid() {
             let right = self.frame.take_right();
-            // Only the dongle currently in contact with the left may pair
-            // with the right. A second USB receiver must stay silent.
             let now_us = Instant::now().as_micros();
-            if right && !self.left.recent(now_us) {
-                self.listen();
-                return;
-            }
             let suspended = crate::usb::IS_ASLEEP.load(Ordering::Relaxed);
             let status = Status {
                 leds: (LEDS.load(Ordering::Relaxed) & 31)
@@ -168,7 +166,17 @@ impl Receiver {
             };
             let room = REPORTS.free_capacity() >= 2;
             let (handled, reset) = if right {
-                (self.links[1].handle(&self.frame, status, room, None), false)
+                (
+                    self.left.handle_right(
+                        &mut self.links[1],
+                        &mut self.frame,
+                        status,
+                        room,
+                        now_us,
+                        self.address,
+                    ),
+                    false,
+                )
             } else {
                 self.left.handle(
                     &mut self.links[0],

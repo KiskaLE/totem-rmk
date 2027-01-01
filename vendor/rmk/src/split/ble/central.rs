@@ -231,14 +231,21 @@ pub(crate) async fn run_ble_peripheral_manager<
             if !START_SCANNING.signaled() {
                 START_SCANNING.signal(());
             }
-            // Check again after 500ms
-            embassy_time::Timer::after_millis(500).await;
+            embassy_time::Timer::after_millis(50).await;
         };
         info!("Peripheral peer address: {:?}", address);
 
         let Host { mut central, .. } = stack.build();
         let config = ConnectConfig {
-            connect_params: defaul_central_conn_param(),
+            // Service discovery takes several round trips. Use a short
+            // interval until notifications are subscribed, even in direct mode.
+            connect_params: ConnectParams {
+                min_connection_interval: Duration::from_micros(7500),
+                max_connection_interval: Duration::from_micros(7500),
+                max_latency: 0,
+                supervision_timeout: Duration::from_secs(5),
+                ..Default::default()
+            },
             scan_config: ScanConfig {
                 filter_accept_list: &[(address.kind, &address.addr)],
                 #[cfg(feature = "dongle")]
@@ -301,8 +308,7 @@ pub(crate) async fn run_ble_peripheral_manager<
                 };
             }
         }
-        // Reconnect after 500ms
-        embassy_time::Timer::after_millis(500).await;
+        Timer::after_millis(100).await;
     }
 }
 
@@ -341,20 +347,22 @@ async fn run_central_manager_task<
 ) -> Result<(), BleHostError<C::Error>> {
     let client = GattClient::<C, P, 10>::new(stack, conn).await?;
 
-    // Use 2M Phy
-    update_ble_phy(stack, conn).await;
-
-    info!("Updating connection parameters for peripheral");
     SLEEPING_STATE.store(false, Ordering::Release);
     BATTERY_SLEEP.signal(false);
     #[cfg(feature = "dongle")]
     notify_sender(false).await;
-    update_conn_params(stack, conn, &defaul_central_conn_param()).await;
-
+    let subscribed = Signal::<crate::RawMutex, ()>::new();
     match select3(
         ble_central_task(&client, conn),
-        run_peripheral_manager::<_, _, ROW, COL, ROW_OFFSET, COL_OFFSET>(id, &client),
-        sleep_manager_task(stack, conn),
+        run_peripheral_manager::<_, _, ROW, COL, ROW_OFFSET, COL_OFFSET>(id, &client, &subscribed),
+        async {
+            subscribed.wait().await;
+            // Flush the initial mode before returning to the low-power interval.
+            Timer::after_millis(45).await;
+            update_ble_phy(stack, conn).await;
+            update_conn_params(stack, conn, &defaul_central_conn_param()).await;
+            sleep_manager_task(stack, conn).await
+        },
     )
     .await
     {
@@ -395,6 +403,7 @@ async fn run_peripheral_manager<
 >(
     id: usize,
     client: &GattClient<'a, C, P, 10>,
+    subscribed: &Signal<crate::RawMutex, ()>,
 ) -> Result<(), BleHostError<C::Error>> {
     let services = client
         .services_by_uuid(&Uuid::new_long([
@@ -426,6 +435,7 @@ async fn run_peripheral_manager<
             .await?;
         info!("Subscribing notifications");
         let listener = client.subscribe(&message_to_central, false).await?;
+        subscribed.signal(());
         let split_ble_driver = BleSplitCentralDriver::new(listener, message_to_peripheral, client);
         let peripheral_manager = PeripheralManager::<ROW, COL, ROW_OFFSET, COL_OFFSET, _>::new(split_ble_driver, id);
         peripheral_manager.run().await;
@@ -531,15 +541,12 @@ impl<'a, 'b, 'c, C: Controller + ControllerCmdAsync<LeSetPhy>, P: PacketPool> Sp
 
 /// Wait for the BLE stack to start.
 ///
-/// If the BLE stack has been started, wait 500ms then quit.
+/// The runner signals just before initialization. Yield briefly for startup.
 pub(crate) async fn wait_for_stack_started() {
-    loop {
-        if STACK_STARTED.signaled() {
-            embassy_time::Timer::after_millis(500).await;
-            break;
-        }
-        embassy_time::Timer::after_millis(500).await;
+    while !STACK_STARTED.signaled() {
+        Timer::after_millis(5).await;
     }
+    Timer::after_millis(10).await;
 }
 
 /// Sleep manager task for connection between split central and peripheral
@@ -579,13 +586,12 @@ async fn sleep_manager_task<
             // Wait for timeout or activity (false signal means activity/wakeup)
             let timeout = u64::from(SPLIT_CENTRAL_SLEEP_TIMEOUT_SECONDS);
             #[cfg(feature = "dongle")]
-            let timeout = if crate::dongle::power::selected() { timeout.min(60) } else { timeout };
-            match select(
-                Timer::after_secs(timeout),
-                CENTRAL_SLEEP.wait(),
-            )
-            .await
-            {
+            let timeout = if crate::dongle::power::selected() {
+                timeout.min(60)
+            } else {
+                timeout
+            };
+            match select(Timer::after_secs(timeout), CENTRAL_SLEEP.wait()).await {
                 Either::First(_) => {
                     // Timeout: enter sleep mode
                 }

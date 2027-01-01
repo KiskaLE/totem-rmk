@@ -74,7 +74,9 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
         CONNECTION_STATE.store(ConnectionState::Connected.into(), core::sync::atomic::Ordering::Release);
         crate::input_device::battery::BATTERY_SLEEP.signal(false);
         #[cfg(feature = "dongle")]
-        let mut direct = false;
+        let mut direct = crate::dongle::power::can_resume();
+        #[cfg(feature = "dongle")]
+        let mut confirmed = false;
         #[cfg(feature = "dongle")]
         let mut sleeping = false;
         #[cfg(feature = "dongle")]
@@ -105,6 +107,13 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
                         }
                         #[cfg(feature = "dongle")]
                         SplitMessage::Direct(enabled) => {
+                            use crate::dongle::{DONGLE_CHANNEL, DongleCommand, power};
+                            if enabled && (!confirmed || !direct) {
+                                DONGLE_CHANNEL.send(DongleCommand::LearnReceiver).await;
+                            }
+                            confirmed = true;
+                            power::RIGHT_DIRECT.store(enabled, core::sync::atomic::Ordering::Release);
+                            power::set_resuming(false);
                             if direct && !enabled {
                                 crate::dongle::DONGLE_CHANNEL
                                     .send(crate::dongle::DongleCommand::Stop)
@@ -188,6 +197,10 @@ impl<S: SplitWriter + SplitReader> SplitPeripheral<S> {
         }
         #[cfg(feature = "dongle")]
         if direct {
+            if crate::dongle::power::continue_standalone().await {
+                return;
+            }
+            crate::dongle::power::RIGHT_DIRECT.store(false, core::sync::atomic::Ordering::Release);
             crate::dongle::DONGLE_CHANNEL
                 .send(crate::dongle::DongleCommand::Stop)
                 .await;

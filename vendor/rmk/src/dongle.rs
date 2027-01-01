@@ -8,6 +8,7 @@
 pub mod vial;
 
 pub mod power;
+pub mod wake;
 
 use embassy_sync::channel::Channel;
 
@@ -39,6 +40,7 @@ pub fn direct(enabled: bool) {
             crate::split::ble::central::update_activity_time();
         }
     }
+    wake::route_ready();
 }
 
 pub(crate) async fn configuration<'a, const R: usize, const C: usize, const L: usize, const E: usize>(
@@ -105,6 +107,10 @@ pub(crate) async fn configuration<'a, const R: usize, const C: usize, const L: u
 }
 
 pub enum DongleCommand {
+    /// Ask the active receiver for its routing address while both halves are online.
+    LearnReceiver,
+    /// Resume the previous receiver while BLE is reconnecting.
+    Resume([u8; 6]),
     Key(KeyboardEvent),
     Sleep(bool),
     Battery(u16),

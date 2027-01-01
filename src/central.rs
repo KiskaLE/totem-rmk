@@ -9,6 +9,11 @@ use rmk::macros::rmk_central;
 mod keyboard_central {
     use crate::dongle::DongleLink;
 
+    #[before_ble]
+    fn wake_keys() {
+        crate::dongle::capture_wake(&mut p, false);
+    }
+
     #[controller(poll)]
     fn dongle_link() -> DongleLink {
         // By default, a connection occupies the radio for the whole interval between its events.

@@ -52,6 +52,7 @@ impl Random {
 }
 
 struct Receiver {
+    address: [u8; 6],
     contact: totem_link::matrix::LeftContact,
     resets: usize,
     link: Dongle<Software>,
@@ -70,6 +71,7 @@ struct Receiver {
 impl Receiver {
     fn new(seed: u8, started_us: u64) -> Self {
         Self {
+            address: [seed; 6],
             link: Dongle::new(Software, KEY, [seed; 16]),
             contact: Default::default(),
             resets: 0,
@@ -177,10 +179,14 @@ impl Air {
                 let Some(peer) = dongle.right.as_mut() else {
                     continue;
                 };
-                if !dongle.contact.recent(self.now_us) {
-                    continue;
-                }
-                peer.handle(&incoming, status, dongle.room, None)
+                dongle.contact.handle_right(
+                    peer,
+                    &mut incoming,
+                    status,
+                    dongle.room,
+                    self.now_us,
+                    dongle.address,
+                )
             } else if dongle.right.is_some() {
                 let (handled, reset) = dongle.contact.handle(
                     &mut dongle.link,
@@ -580,6 +586,80 @@ fn two_matrix_senders_keep_their_sessions_across_right_restart() {
         .filter_map(|(i, (_, r))| r.first.then_some(i))
         .collect();
     assert_eq!(starts, [0, 1, 25]);
+}
+
+#[test]
+fn right_wakes_alone_and_left_returns_without_releasing_held_keys() {
+    use totem_link::matrix::{Matrix, RECEIVER_ID, REQUEST_CONFIG};
+    let mut air = Simulation::new(283).air;
+    air.dongles[0].link = Dongle::new(Software, KEY.matrix(&Software, false), [1; 16]);
+    air.dongles[0].right = Some(Dongle::new(Software, KEY.matrix(&Software, true), [2; 16]));
+    let mut left = Keyboard::matrix(Software, KEY, false);
+    let mut right = Keyboard::matrix(Software, KEY, true);
+    assert!(run(left.deliver(&mut air, &Matrix::default().report())).unwrap());
+    let identity = run(right.poll(&mut air)).unwrap().unwrap();
+    assert_eq!(identity.id, RECEIVER_ID);
+    let target: [u8; 6] = identity.data[..6].try_into().unwrap();
+    assert_eq!(target, air.dongles[0].address);
+    assert!(run(left.deliver(&mut air, &Matrix::park())).unwrap());
+    air.now_us += 3_600_000_000;
+
+    let mut held = Matrix::default();
+    held.set(2, 1, true);
+    right = Keyboard::matrix(Software, KEY, true);
+    assert!(!run(right.deliver(&mut air, &held.report())).unwrap());
+    right.target_receiver(Some([7; 6]));
+    assert!(!run(right.deliver(&mut air, &held.report())).unwrap());
+    right.target_receiver(Some(target));
+    air.dongles[0].leds = REQUEST_CONFIG;
+    assert!(!run(right.deliver(&mut air, &held.report())).unwrap());
+    air.dongles[0].leds = 0;
+    let before = air.dongles[0].received.len();
+    assert!(run(right.deliver(&mut air, &held.report())).unwrap());
+    assert_eq!(air.dongles[0].received.len(), before + 1);
+    assert_eq!(air.dongles[0].reports().last(), Some(&held.report()));
+    left = Keyboard::matrix(Software, KEY, false);
+    assert!(run(left.deliver(&mut air, &Matrix::default().report())).unwrap());
+    assert_eq!(air.dongles[0].resets, 1);
+    assert!(run(right.deliver(&mut air, &Matrix::default().report())).unwrap());
+    // An unexpected outage is not a new permission to use this receiver.
+    air.now_us += 30_000_000;
+    right = Keyboard::matrix(Software, KEY, true);
+    right.target_receiver(Some(target));
+    assert!(!run(right.deliver(&mut air, &held.report())).unwrap());
+}
+
+#[test]
+fn standalone_right_selects_its_own_receiver_and_stops_after_usb_power_loss() {
+    use totem_link::matrix::Matrix;
+    let mut air = Air::new(801);
+    let mut parked = Vec::new();
+    for seed in [1, 2] {
+        let mut dongle = Receiver::new(seed, 0);
+        dongle.link = Dongle::new(Software, KEY.matrix(&Software, false), [seed; 16]);
+        dongle.right = Some(Dongle::new(Software, KEY.matrix(&Software, true), [seed; 16]));
+        air.dongles.push(dongle);
+        let mut left = Keyboard::matrix(Software, KEY, false);
+        assert!(run(left.deliver(&mut air, &Matrix::park())).unwrap());
+        parked.push(air.dongles.pop().unwrap());
+        air.now_us += 60_000_000;
+    }
+    air.dongles = parked;
+    let mut right = Keyboard::matrix(Software, KEY, true);
+    right.target_receiver(Some([1; 6]));
+    let mut held = Matrix::default();
+    held.set(1, 3, true);
+    assert!(run(right.deliver(&mut air, &held.report())).unwrap());
+    assert_eq!(air.dongles[0].reports().last(), Some(&held.report()));
+    assert_eq!(air.dongles[1].reports(), [Matrix::park()]);
+
+    // Same physical address and radio key, but RAM and the layout are gone.
+    let mut restarted = Receiver::new(1, air.now_us);
+    restarted.right = Some(Dongle::new(Software, KEY.matrix(&Software, true), [3; 16]));
+    air.dongles[0] = restarted;
+    assert!(!run(right.deliver(&mut air, &held.report())).unwrap());
+    assert!(air.dongles[0].received.is_empty());
+    assert_eq!(air.dongles[1].reports(), [Matrix::park()]);
 }
 
 #[test]

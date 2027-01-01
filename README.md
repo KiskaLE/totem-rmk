@@ -27,7 +27,11 @@ The halves keep a 200 ms BLE control link in direct mode. The left checks the re
 
 On battery power, each half enters nRF52840 System OFF after 30 minutes of inactivity. If the receiver stops responding or reports USB suspend, the timeout drops to five minutes since the last activity. When that time has already elapsed, the left allows another 30 seconds to notify the right. The firmware checks the deadline roughly every ten seconds. An always-powered port that never signals suspend uses the 30-minute limit.
 
-**Tap a key on each half to wake it, starting with the left.** System OFF stops the radio and waking resets the controller. The first tap may only wake the half. Wait for reconnection before typing or opening Vial. Waking the computer alone cannot wake a powered-down keyboard. A half plugged into USB stays awake. Switching to a Bluetooth or wired profile cancels the dongle timer. A right half that wakes alone and cannot reconnect also powers down after its advertising timeout.
+**Wake either half first.** System OFF stops the radio and waking resets the controller. The firmware scans the switches before starting Bluetooth and loading the layout. It queues the wake press and its release so a held key or modifier behaves like a normal press. A very short tap that ends before the firmware starts can still be missed. The other half stays asleep until you press one of its keys. Waking the computer alone cannot wake a powered-down keyboard. A half plugged into USB stays awake. Switching to a Bluetooth or wired profile cancels the dongle timer.
+
+After flashing, bring both halves online together once in dongle mode. The right remembers the receiver address. Before System OFF the left tells the receiver to keep its active layout available for the right. A waking right half can then type directly while the left sleeps, even during BLE discovery. It checks the receiver identity before sending keys. The BLE link uses a short interval during discovery and returns to 200 ms in direct mode.
+
+If the receiver lost power or reset, wake the left to reload the layout from flash. Also wake the left for Vial and profile changes. A right half waking by itself uses the last receiver response to select its idle timeout, defaulting to five minutes until contact.
 
 The receiver reports suspend in the existing acknowledgement. The halves send mode and connection status on changes and exchange relative sleep deadlines so their uptime counters can differ. The app needs no update. Flash both halves and the receiver together.
 
@@ -58,7 +62,7 @@ The first build creates `dongle.key`, the secret shared by the three boards. Kee
 1. Save a Vial export before flashing. Start with one receiver and check typing on both halves, including simultaneous keys, home-row modifiers and layer taps across halves.
 2. Remap a key through Vial, unplug the receiver and select BT0. Check the same key over Bluetooth. Edit it again over Bluetooth, select DONGLE, release the layer keys and verify the edit after synchronization.
 3. Power-cycle the receiver and check that the layout returns. Disconnect one half while holding a modifier and check for stuck keys. Test a second receiver separately before trying both in range.
-4. With both halves on battery, test immediate input on either half after two minutes. After 30 minutes with the PC awake, check current on each half and wake each with a separate tap. Repeat in reverse order. Verify cross-half chords, held-key release, Vial and profile switching after reconnection.
+4. With both halves on battery, test immediate input on either half after two minutes. After 30 minutes with the PC awake, check current on each half. Wake only the right, type, and hold a modifier while waking the left. Repeat in reverse order. Verify cross-half chords, held-key release, Vial and profile switching after reconnection. Repeat after power-cycling the receiver and confirm it waits for the left.
 5. Test USB suspend and a physically unplugged dongle separately. Check for System OFF after five minutes idle. Repeat with one half charging, then with a held key. Confirm the attached or held half stays awake. Test the Bluetooth and wired profiles separately. Use an external current meter without a debugger to verify actual consumption.
 
 ## Battery in the Windows tray

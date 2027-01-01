@@ -1,6 +1,7 @@
 //! Matrix sender shared by both halves. Only the left serves configuration and Vial.
 mod radio;
 mod sleep;
+pub(crate) use sleep::capture_wake;
 use self::radio::Slots;
 use core::future::{pending, Future};
 use embassy_futures::select::{select, select4, Either, Either4};
@@ -105,6 +106,22 @@ where
                     | Event::Command(DongleCommand::Key(_) | DongleCommand::Sleep(_))
             );
             match event {
+                Event::Command(DongleCommand::Resume(address)) => {
+                    self.keyboard.target_receiver(Some(address));
+                    continue;
+                }
+                Event::Command(DongleCommand::LearnReceiver) => {
+                    self.keyboard.target_receiver(None);
+                    let question = self.keyboard.poll(&mut self.slots).await;
+                    self.keyboard.stop_polling();
+                    if let Some(q) = question.filter(|q| q.id == matrix::RECEIVER_ID) {
+                        let mut address = [0; 6];
+                        address.copy_from_slice(&q.data[..6]);
+                        dongle::power::remember_receiver(address).await;
+                    }
+                    self.slots.rest().await;
+                    continue;
+                }
                 Event::Command(DongleCommand::Stop) => {
                     if !self.right {
                         dongle::power::host(None);
@@ -223,7 +240,17 @@ where
                     self.sleep_check =
                         Instant::now() + Duration::from_millis(if due { 2037 } else { 10_000 });
                     if due && self.held == Matrix::default() && self.slots.is_resting() {
-                        sleep::try_power_off();
+                        // Only the active receiver with an installed map may
+                        // accept a targeted right-hand wake after contact expires.
+                        if !self.right && self.keyboard.is_connected() && sleep::on_battery() {
+                            self.keyboard
+                                .deliver(&mut self.slots, &Matrix::park())
+                                .await;
+                            self.slots.rest().await;
+                        }
+                        if dongle::power::due(self.right) {
+                            sleep::try_power_off(self.right);
+                        }
                     }
                     continue;
                 }
@@ -309,6 +336,11 @@ where
         let report = self.held.telemetry(self.sleeping, readings);
         self.keyboard.set_battery(battery);
         self.keyboard.deliver(&mut self.slots, &report).await;
+        if self.right {
+            dongle::power::standalone_host(
+                self.keyboard.is_connected() && self.keyboard.leds() & matrix::HOST_SUSPENDED == 0,
+            );
+        }
         self.repeat = if self.held == Matrix::default() {
             Instant::MAX
         } else {
